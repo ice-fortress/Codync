@@ -27,4 +27,7 @@ download: dictation there starts none.
   Motion nothing moves: a still row of dots brightens with the voice.
 - **The time isn't shown**; a screen reader hears "Listening" with it.
 - The desktop island has the same bar in its field's one row: the words between the X and a shorter wave.
+- On the phones a dictation can go on beside a call, to another bot too. The call is muted while it listens, its bar says so,
+  and it hears again after, unless the user muted it or tapped Mute meanwhile: the words are for a box, and the call's bot
+  would take them as said to it (`Call.dictating`, Android `VoiceBinding.dictating`).
 - `dictation_ended` says how each one ended ([events](../../reference/analytics-events.md)).
