@@ -4,93 +4,36 @@ use crate::agent::fallback::{self, chain};
 use crate::hub::Hub;
 use crate::store::{BotConfig, Fallback, Store};
 use anyhow::{Context as _, Result, ensure};
-use serde::{Deserialize, Serialize};
+use codync_workflow::request::ALIASES;
+pub(super) use codync_workflow::request::{Harness, Request};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const MODEL_NAMES: &str = "workflows.modelNames";
-const ALIASES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
-
-#[derive(Default, Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Harness {
-    pub id: String,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub effort: Option<String>,
-}
-
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Debug)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(super) struct Request {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolation: Option<String>,
-    pub bot: Option<String>,
-    pub harness: Option<Harness>,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub label: Option<String>,
-}
-
-fn word(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
-}
-
-impl Harness {
-    fn check(&self) -> Result<()> {
-        ensure!(
-            word(&self.id) && self.model.as_deref().is_none_or(word) && self.effort.as_deref().is_none_or(word),
-            "invalid workflow agent setting"
-        );
-        ensure!(self.id == "custom" || codync_agent::backends::harness(&self.id).is_some(), "unknown workflow harness");
-        Ok(())
-    }
-}
-
-impl Request {
-    pub(super) fn check(&self) -> Result<()> {
-        ensure!(self.bot.as_deref() != Some(""), "Choose a bot for this step");
-        self.check_draft()
-    }
-
-    // Unassigned canvas steps can be saved, but cannot run.
-    pub(super) fn check_draft(&self) -> Result<()> {
-        if let Some(mode) = &self.isolation {
-            ensure!(mode == "worktree" && self.bot.is_none(), "worktree isolation requires a one-off agent");
-        }
-        if let Some(bot) = &self.bot {
-            ensure!(bot.is_empty() || word(bot), "Choose a bot for this step");
-            ensure!(
-                self.harness.is_none() && self.model.is_none() && self.effort.is_none(),
-                "a bot uses its own model and effort"
-            );
-        }
-        if let Some(harness) = &self.harness {
-            ensure!(self.model.is_none(), "choose a harness or a model name");
-            harness.check()?;
-        } else if let Some(model) = self.model.as_deref() {
-            ensure!(
-                word(model) && (ALIASES.contains(&model) || model.starts_with("claude-")),
-                "use harness: {{ id, model }} for a model outside Claude Code"
-            );
-        }
-        ensure!(self.effort.as_deref().is_none_or(word), "invalid workflow effort");
-        Ok(())
-    }
+pub(super) fn known_harness(id: &str) -> bool {
+    codync_agent::backends::harness(id).is_some()
 }
 
 pub(super) type Names = BTreeMap<String, Harness>;
 
 pub(super) fn names(store: &Store) -> Result<Names> {
+    merged_names(store.kv_read(MODEL_NAMES)?)
+}
+
+fn merged_names(raw: Option<String>) -> Result<Names> {
     let mut table = ALIASES
         .into_iter()
         .map(|name| (name.to_owned(), Harness { id: "claude".into(), model: Some(name.into()), effort: None }))
         .collect::<Names>();
-    if let Some(raw) = store.kv_read(MODEL_NAMES)? {
+    if let Some(raw) = raw {
         table.extend(serde_json::from_str::<Names>(&raw)?);
     }
     Ok(table)
+}
+
+pub(super) fn upgrade_names(tx: &rusqlite::Transaction<'_>) -> Result<Names> {
+    use rusqlite::OptionalExtension as _;
+    merged_names(tx.query_row("SELECT v FROM kv WHERE k=?1", [MODEL_NAMES], |row| row.get(0)).optional()?)
 }
 
 pub(crate) fn model_names(hub: &Hub, update: Option<&Value>) -> Result<Value> {
@@ -104,7 +47,7 @@ pub(crate) fn model_names(hub: &Hub, update: Option<&Value>) -> Result<Value> {
     Ok(json!({"modelNames":names(&hub.store)?}))
 }
 
-fn report(hub: &Hub, action: &str, outcome: &str) {
+pub(super) fn report(hub: &Hub, action: &str, outcome: &str) {
     crate::analytics::capture(
         hub,
         crate::analytics::Event::WorkflowModelsChecked,
@@ -116,7 +59,7 @@ fn save_names(store: &Store, value: &Value) -> Result<()> {
     let entries: Names = serde_json::from_value(value.clone())?;
     for (key, harness) in &entries {
         ensure!(ALIASES.contains(&key.as_str()), "unknown workflow model name");
-        harness.check()?;
+        harness.check(known_harness)?;
     }
     store.kv_set_stamped(MODEL_NAMES, |_| Ok(serde_json::to_string(&entries)?))
 }
@@ -189,7 +132,7 @@ pub(super) fn resolve(
     base: Option<&BotConfig>,
     table: &Names,
 ) -> Result<(BotConfig, &'static str, bool)> {
-    request.check()?;
+    request.check(known_harness)?;
     let (mut cfg, source) = if let Some(bot) = &request.bot {
         (starter(store, bot)?, "bot")
     } else {
@@ -229,7 +172,7 @@ pub(super) fn resolve(
     Ok((cfg, source, default_effort))
 }
 
-fn preview(store: &Store, request: &Request, base: Option<&BotConfig>, table: &Names) -> Result<Value> {
+pub(super) fn preview(store: &Store, request: &Request, base: Option<&BotConfig>, table: &Names) -> Result<Value> {
     let (cfg, source, default_effort) = resolve(store, request, base, table)?;
     let chain = (0..fallback::steps(&cfg))
         .map(|n| fallback::effective(&cfg, n))
@@ -253,15 +196,23 @@ pub(crate) fn plan(hub: &Hub, body: &Value) -> Result<Value> {
 
 fn inspect(hub: &Hub, body: &Value) -> Result<Value> {
     let script = body["script"].as_str().context("script is required")?;
-    let requests = super::script::requests(script)?;
+    let requests = super::script::requests(known_harness, script)?;
     let base = body["starter"].as_str().map(|id| starter(&hub.store, id)).transpose()?;
     let table = names(&hub.store)?;
     let overrides = super::worker::Overrides::checked(body.get("overrides"), &requests)?;
+    let types = if requests.iter().any(|r| r.agent_type.is_some()) {
+        let file =
+            body["workflowId"].as_str().map(|id| super::worker::file(&hub.store, id)).transpose()?.unwrap_or_default();
+        super::agent_type::read(base.as_ref().context("choose a workflow starter first")?, &file, &requests)?
+    } else {
+        super::agent_type::Types::new()
+    };
     let steps = requests
         .iter()
         .map(|r| {
             let (request, source) = overrides.apply(r);
-            let mut step = preview(&hub.store, &request, base.as_ref(), &table)
+            let mut step = super::agent_type::model(&types, request)
+                .and_then(|request| preview(&hub.store, &request, base.as_ref(), &table))
                 .unwrap_or_else(|e| json!({"label":r.label,"problem":e.to_string()}));
             if let Some(source) = source {
                 step["source"] = source.into();
@@ -308,7 +259,7 @@ mod tests {
             "{harness:{id:'codex'},model:'sonnet'}",
         ] {
             let script = format!("export const meta = {{name:'Test'}}\nreturn await agent('read', {options})");
-            assert!(crate::workflows::script::requests(&script).is_err(), "{options}");
+            assert!(crate::workflows::script::requests(known_harness, &script).is_err(), "{options}");
         }
     }
 

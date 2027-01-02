@@ -15,19 +15,9 @@ appId: com.pokai.Codync.ios.dev
 tags:
   - cloud-waking
 ---
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-# Opening the app connects, which wakes the cloud computer: the header says so instead of offline.
+- runFlow: subflows/start-app.yaml
+- runFlow: subflows/open-drawer.yaml
+# Opening the app connects, which wakes the cloud computer: the list's bar says so instead of offline.
 - extendedWaitUntil:
     visible: "Waking the computer.*"
     timeout: 30000
@@ -37,8 +27,7 @@ tags:
     visible: "1 connected"
     timeout: 180000
 # The other computer can't be woken: it reads Offline, not Waking.
-- tapOn: "Computers, .*Filter conversations"
-- tapOn: "Manage computers"
+- runFlow: subflows/computers.yaml
 - extendedWaitUntil:
     visible: "Offline · In your account"
     timeout: 20000

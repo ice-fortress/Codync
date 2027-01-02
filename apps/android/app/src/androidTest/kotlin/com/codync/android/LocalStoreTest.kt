@@ -4,9 +4,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.codync.android.core.Computer
 import com.codync.android.core.DeviceIdentity
+import com.codync.android.core.Login
+import com.codync.android.core.NewThreadChoice
 import com.codync.android.core.OutgoingFile
 import com.codync.android.core.PendingSend
 import com.codync.android.core.RelayCrypto
+import com.codync.android.core.ThreadPick
+import com.codync.android.core.ThreadPlace
+import com.codync.android.core.ThreadReference
+import com.codync.android.core.ThreadSetup
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +49,27 @@ class LocalStoreTest {
         return Computer(RelayCrypto.computerId(java.util.Base64.getUrlDecoder().decode(key)), name, key)
     }
 
+    private val newThreadOverOne = KeptThreads(ThreadReference("mac", "ada", ThreadReference.Name.Task("t1")), starts = true,
+        picked = NewThreadChoice("mac", "ada", cwd = "/work/site"))
+
+    @Test fun whatTheThreadsTabOpensWithIsSavedPerAccount() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = "test-${java.util.UUID.randomUUID()}"
+        val store = LocalStore(context, scope)
+        val other = LocalStore(context, "$scope-other")
+        try {
+            store.saveThreads(newThreadOverOne)
+            assertEquals(newThreadOverOne, LocalStore(context, scope).threads())
+            assertEquals("another account starts with a new thread", KeptThreads(), other.threads())
+            val withoutBot = newThreadOverOne.copy(picked = NewThreadChoice("mac", model = ThreadPick(Login("codex", "work"), ThreadSetup.Model("gpt-5", mapOf("effort" to "high"))),
+                approval = ThreadSetup.Approval("plan")))
+            store.saveThreads(withoutBot)
+            assertEquals("what it runs on is kept too", withoutBot, LocalStore(context, scope).threads())
+            store.erase()
+            assertEquals(KeptThreads(), store.threads())
+        } finally { store.erase(); other.erase() }
+    }
+
     @Test fun aNewAccountTakesTheSignedOutKeysAndComputers() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val scope = "test-${java.util.UUID.randomUUID()}"
@@ -52,10 +79,12 @@ class LocalStoreTest {
             val identity = signedOut.identity()
             signedOut.saveComputers(listOf(computer(1, "Mac mini")))
             signedOut.saveLastComputer("last")
+            signedOut.saveThreads(newThreadOverOne)
             assertEquals(LocalStore.Adoption(1, MovedKeys.Moved), account.adopt(signedOut))
             assertEquals(identity.publicKey, account.identity().publicKey)
             assertEquals(listOf("Mac mini"), account.computers().map { it.name })
             assertEquals("last", account.lastComputer())
+            assertEquals(newThreadOverOne, account.threads())
             assertFalse(signedOut.hasIdentity())
             assertTrue(signedOut.computers().isEmpty())
             assertNull("nothing left to move", account.adopt(signedOut))
@@ -113,6 +142,21 @@ class LocalStoreTest {
             store.saveShortcutLead(null)
             assertNull(store.shortcutLead())
         } finally { store.erase() }
+    }
+
+    @Test fun theLastNewThreadIsSavedPerAccount() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = "test-${java.util.UUID.randomUUID()}"
+        val store = LocalStore(context, scope)
+        val other = LocalStore(context, "$scope-other")
+        try {
+            assertNull(store.lastNewThread())
+            val choice = NewThreadChoice("laptop", "scout", cwd = "/p/pace", place = ThreadPlace.Worktree,
+                model = ThreadPick(Login("claude", "work"), ThreadSetup.Model("opus", mapOf("effort" to "high"))))
+            store.saveLastNewThread(choice)
+            assertEquals(choice, LocalStore(context, scope).lastNewThread())
+            assertNull(other.lastNewThread())
+        } finally { store.erase(); other.erase() }
     }
 
     @Test fun anIdentityFromBeforeXWingKeepsItsDeviceKeyAndGetsAFreshPushKey() {

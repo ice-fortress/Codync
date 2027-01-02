@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::Woke;
 use crate::node::testing::agent;
 use crate::types::Connector;
 use serde_json::json;
@@ -173,6 +174,22 @@ async fn a_connection_a_letter_finds_stale_stays_open_for_a_call_running_on_it()
 }
 
 #[tokio::test]
+async fn a_computer_that_wakes_says_how_many_calls_it_cut() {
+    let (root, desk, laptop) = pair("woke").await;
+    // It has asked the desk too: neither opens another connection, so the call goes over the one kept.
+    laptop.peers().await.expect("the laptop hears the desk");
+    let mut calls = laptop.calls().expect("the first taker");
+    let calling = desk.call("laptop", Call::new(caller(), "bash", json!({}))).await.expect("taken");
+    let _running = calls.recv().await.expect("a call");
+    assert_eq!(*desk.woke().borrow(), None, "it hasn't slept");
+    let slept = Duration::from_mins(1);
+    desk.inner.let_go(slept);
+    assert_eq!(*desk.woke().borrow(), Some(Woke { slept, connections: 1, calls: 1 }));
+    assert!(matches!(calling.finish(0).await, Err(CallError::Lost(_))));
+    end(root, [desk, laptop]).await;
+}
+
+#[tokio::test]
 async fn a_computer_that_is_away_fails_the_call_at_once() {
     let (root, desk, laptop) = pair("away").await;
     laptop.shutdown().await;
@@ -180,6 +197,21 @@ async fn a_computer_that_is_away_fails_the_call_at_once() {
     let away = desk.call("laptop", Call::new(caller(), "read", json!({}))).await.err();
     assert_eq!(away, Some(CallError::Away("laptop".into())));
     assert!(started.elapsed() < Duration::from_secs(30), "no outbox: {:?}", started.elapsed());
+    end(root, [desk, laptop]).await;
+}
+
+#[tokio::test]
+async fn the_list_says_whether_a_computer_answered_the_last_call() {
+    let (root, desk, laptop) = pair("list").await;
+    serve_echo(&laptop, 0);
+    let online = || desk.directory().iter().any(|peer| peer.name == "laptop" && peer.online);
+    desk.inner.saw(laptop.inner.me(), None);
+    assert!(!online());
+    desk.call("laptop", Call::new(caller(), "read", json!({}))).await.expect("taken");
+    assert!(online(), "it took a call");
+    laptop.shutdown().await;
+    desk.call("laptop", Call::new(caller(), "read", json!({}))).await.err().expect("away");
+    assert!(!online(), "a call found it away");
     end(root, [desk, laptop]).await;
 }
 

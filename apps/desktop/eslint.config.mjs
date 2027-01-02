@@ -114,6 +114,13 @@ const clippedScreenshot = {
   message: 'Use shoot(locator, path) from e2e/sandbox.ts: a clip resizes the page to the part it shows, and a capture that then gets no frame never returns (docs/guides/test-stack/flaky.md#flaky-screenshots).',
 }
 
+// Playwright ends the wait at the first truthy value, and the promise an async function returns is one: the Mac update check
+// asked for the install before there was an update, and three runs in four failed.
+const asyncWait = {
+  selector: "CallExpression[callee.property.name='waitForFunction'][arguments.0.async=true]",
+  message: "waitForFunction takes the promise of an async function for a yes and never waits: use expect.poll(() => page.evaluate(async () => …)) in a spec, until(…) from tools/until.mjs in a script.",
+}
+
 export default defineConfig([
   { ignores: ['out/**', 'dist/**', 'release/**', 'node_modules/**', 'test-results/**'] },
   {
@@ -133,13 +140,18 @@ export default defineConfig([
     languageOptions: { parser: tseslint.parser },
     linterOptions: { reportUnusedDisableDirectives: 'error' },
     rules: {
-      'no-restricted-syntax': ['error', fixedSleep, elementScreenshot, clippedScreenshot],
+      'no-restricted-syntax': ['error', fixedSleep, elementScreenshot, clippedScreenshot, asyncWait],
     },
+  },
+  {
+    files: ['tools/**/*.mjs'],
+    rules: { 'no-restricted-syntax': ['error', asyncWait] },
   },
   {
     files: ['src/main/**/*.ts', 'src/preload/**/*.ts'],
     rules: {
       'no-restricted-imports': ['error', { patterns: [{ group: ['**/renderer/**'], message: 'The main process never imports renderer code: move what both need into src/shared/.' }] }],
+      'no-restricted-properties': ['error', { object: 'shell', property: 'openExternal', message: "Open it with openOutside (src/main/headless.ts): a headless e2e run must not open a page in this computer's browser." }],
     },
   },
   {

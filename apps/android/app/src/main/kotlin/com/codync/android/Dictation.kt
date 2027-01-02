@@ -33,6 +33,21 @@ import kotlinx.coroutines.sync.withPermit
 /** An open microphone usually delivers its first sound well within this. */
 internal const val SOUND_LATE_MS = 500L
 
+/** Whether a dictation listens, for the call under way, which doesn't hear what is dictated (iOS `CallAudioSession.dictating`). */
+internal object DictationEar {
+    var listens = false
+        set(value) {
+            if (field == value) return
+            field = value
+            call?.dictating(value)
+        }
+    var call: VoiceBinding? = null
+        set(value) {
+            field = value
+            if (listens) value?.dictating(true)
+        }
+}
+
 /** What dictation asks of the computer and the phone (iOS `DictationService`), so a test can stand in for them. */
 internal class DictationService(
     /** The engine picked beside the mic: a provider, or null for on-device speech. */
@@ -73,7 +88,13 @@ private suspend fun AppStore.transcribeDictation(pcm: ByteArray, provider: Voice
  */
 internal class Dictation(private val context: Context, private val scope: CoroutineScope,
     private val clock: () -> Long = SystemClock::elapsedRealtime) {
-    var listening by mutableStateOf(false); private set
+    private val hears = mutableStateOf(false)
+    var listening
+        get() = hears.value
+        private set(value) {
+            if (value != hears.value) DictationEar.listens = value
+            hears.value = value
+        }
     /** Recorded for a provider, waiting for its transcript. */
     var transcribing by mutableStateOf(false); private set
     /** When it started listening (`elapsedRealtime`), for the time the bar reads out. */

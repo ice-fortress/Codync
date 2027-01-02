@@ -30,6 +30,11 @@ struct CodyncApp: App {
         WindowGroup {
             RootView()
                 .id("\(app.contextID)#\(app.generation)")
+                // Outside the id: it stays open while the account under it changes.
+                .codyncSheet(isPresented: Binding(
+                    get: { (onboardingCompleted || app.account.isSignedIn) && app.account.showSwitcher },
+                    set: { app.account.showSwitcher = $0 }
+                )) { AccountSwitcherView() }
                 .environment(app)
                 .environment(app.accounts)
                 .environment(app.account)
@@ -47,6 +52,7 @@ struct CodyncApp: App {
                 .background(AppearanceWindow(appearance: appearance).frame(width: 0, height: 0))
                 // A computer's screen pauses after a while with nobody touching the app.
                 .recordsTouches()
+                .putsKeyboardAway { Analytics.shared.capture(.keyboardStayed($0)) }
                 .environment(\.locale, AppLanguage.locale(preference: AppLanguage(rawValue: appLanguageRaw) ?? .system))
                 .onChange(of: appLanguageRaw) { _, _ in
                     WidgetCenter.shared.reloadAllTimelines()
@@ -54,16 +60,9 @@ struct CodyncApp: App {
                 }
                 // No scroll indicators anywhere in the app.
                 .scrollIndicators(.never)
-                .codyncSheet(isPresented: Binding(
-                    get: { (onboardingCompleted || app.account.isSignedIn) && app.account.showSwitcher },
-                    set: { app.account.showSwitcher = $0 }
-                )) {
-                    AccountSwitcherView()
-                        .environment(app)
-                        .environment(app.accounts)
-                        .environment(app.account)
-                        .tint(Palette.accent)
-                }
+                // An iPhone keeps its narrow layout: a large one counts as wide while the screen viewer, the one page that turns
+                // with it (`OrientationLock`), is held sideways, and an iPad's bar of tabs would show as the viewer fades out.
+                .transformEnvironment(\.horizontalSizeClass) { if UIDevice.current.userInterfaceIdiom == .phone { $0 = .compact } }
                 .onChange(of: app.account.userID, initial: true) { _, userID in
                     app.switchAccount(to: userID)
                 }
@@ -101,8 +100,6 @@ struct CodyncApp: App {
                     if let email = ProcessInfo.processInfo.environment["CODYNC_TEST_SIGN_IN"] {
                         await app.account.signInTestAccount(email)
                     }
-                    if ProcessInfo.processInfo.environment["CODYNC_OPEN_USAGE"] != nil { app.tab = .settings; app.showUsage = true }
-                    if ProcessInfo.processInfo.environment["CODYNC_STATE_SURFACE"] != nil { app.tab = .settings; app.showStatus = true }
                     // Screenshots: CODYNC_OPEN_URL=codync://bot/<botId>?scope=local&computer=<id>, without the system prompt.
                     if let s = ProcessInfo.processInfo.environment["CODYNC_OPEN_URL"], let url = URL(string: s) {
                         try? await Task.sleep(for: .seconds(1))
@@ -120,26 +117,7 @@ struct CodyncApp: App {
     }
 }
 
-enum AppTab: Hashable { case bots, threads, workflows, browser, settings }
-
-/// A workflow a notification or link asked to open on the Workflows tab, at one run when `runId` is set, or at one
-/// step run on its own when `stepId` is.
-struct WorkflowDeepLink: Equatable {
-    var computerId: ComputerID
-    var workflowId: String?
-    var runId: String?
-    var stepId: String?
-    /// A new value each time a link should open. The list claims it once.
-    var token = UUID()
-}
-
-/// A thread a notification asked to open on the Threads tab: `botId` is the bot it is in (for a thread without a bot,
-/// the computer's hidden box), `threadId` its thread bot.
-struct ThreadDeepLink: Equatable {
-    var computerId: ComputerID
-    var botId: String
-    var threadId: String
-}
+enum AppTab: Hashable, CaseIterable { case bots, threads, more }
 
 /// One `AccountStore` per account context: switching accounts retires the old one so
 /// in-flight work can't land on another user's screen or storage.
@@ -154,18 +132,33 @@ final class AppStore {
     private(set) var contextID: String
     /// Bumped by Start over so the whole UI is rebuilt, even though the local context keeps its id.
     private(set) var generation = 0
-    var tab = AppTab.bots
+    var tab = AppTab.bots {
+        didSet { if tab != .bots { accounts.cancelVoiceCallRequests() } }
+    }
+
+    /// The bot list or the thread list, under the page at its left.
+    let drawer = Drawer()
+    /// A page opened from the Bots tab's chat, or from the Threads tab's thread, stands over it; set to false, it closes.
+    var chatCovered = false
+    var threadCovered = false
+    /// The Bots tab's chat, or the Threads tab's thread, is read back.
+    var chatReadsBack = false
+    var threadReadsBack = false
+    /// The new thread's box is to take the keyboard, once.
+    var typesThread = false
+    /// A keyboard is on the screen, which needs the room of what can wait.
+    var keyboardIsUp = false
+    /// The bot or group being made, from the bot list or an empty Bots tab.
+    var creating: NewTarget?
     var showComputers = false
-    /// State (widgets, Live Activity, Dynamic Island), opened from Settings.
-    var showStatus = false
-    /// The usage limits sheet over State.
+    /// The usage limits, opened by a link or a widget.
     var showUsage = false
-    /// The computer the Workflows tab shows. Nil follows the last active computer.
-    var workflowComputer: ComputerID?
-    /// Bumped so the Workflows tab shows `pendingWorkflow` from the list again.
-    var workflowEpoch = 0
-    /// The computer whose marketplace is open.
-    var marketplace: ComputerID?
+    /// The pages open over the More tab's cards.
+    var extensions: [ExtensionsPage] = []
+    /// The computer the More tab shows. Nil follows the last active one.
+    var extensionsComputer: ComputerID?
+    /// Counts, for each tab, the taps on it that bring its page back to its start (the Bots tab's chat, to its newest message).
+    var toStart: [AppTab: Int] = [:]
     /// While an account is being left: its stores stay open until its computers have been told.
     var leaving = false
     /// Cold launch with a computer to reach: the splash covers its connect and catch-up. Not over the sign-in
@@ -173,10 +166,6 @@ final class AppStore {
     var launching = false
     /// Decided now, before onboarding can finish this run (docs/features/whats-new.md).
     let whatsNew = WhatsNew(usedBefore: UserDefaults.standard.bool(forKey: "onboardingCompleted"))
-    /// A notification that should open a workflow once the chat is out of the way.
-    var pendingWorkflow: WorkflowDeepLink?
-    /// A notification that should open a thread once the Threads tab has it.
-    var pendingThread: ThreadDeepLink?
 
     private init() {
         let session = AccountSession()
@@ -211,13 +200,98 @@ final class AppStore {
         accounts.storage.lastComputerId.flatMap(accounts.store(for:)) ?? accounts.computers.first.flatMap { accounts.store(for: $0.id) }
     }
 
-    /// Opens the Workflows tab on one computer, and one workflow (at one run) when `workflowId` is set.
+    /// The computer the More tab's cards and pages are about.
+    var extensionsStore: BotStore? { extensionsComputer.flatMap(accounts.store(for:)) ?? currentStore }
+
+    /// Opens what a link, an alert or a shortcut leads to, in place of the sheets over the tabs and the drawer beside them. A
+    /// sheet still on its way up arrives first: the system never draws a page pushed under it meanwhile.
+    private func replaceSheets(_ open: @escaping () -> Void) {
+        let replace = { [self] in
+            closeSheets()
+            open()
+        }
+        guard let rising = Self.risingSheet?.transitionCoordinator else { return replace() }
+        rising.animate(alongsideTransition: nil) { _ in replace() }
+    }
+
+    private func closeSheets() {
+        account.showSwitcher = false
+        showComputers = false
+        showUsage = false
+        creating = nil
+        drawer.close(.left)
+    }
+
+    /// The sheet on its way up, over the tabs or over another one.
+    private static var risingSheet: UIViewController? {
+        let window = UIApplication.shared.connectedScenes.lazy.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        guard let root = window?.rootViewController else { return nil }
+        return sequence(first: root, next: \.presentedViewController).first(where: \.isBeingPresented)
+    }
+
+    /// Opens a bot's chat on the Bots tab, in place of the page that may stand over it.
+    func show(_ ref: BotReference) {
+        replaceSheets { [self] in
+            tab = .bots
+            chatCovered = false
+            accounts.show(ref)
+        }
+    }
+
+    /// Opens the chat of the bot tapped in the drawer.
+    func choose(_ ref: BotReference) {
+        drawer.close(.row)
+        show(ref)
+    }
+
+    /// Opens a thread on the Threads tab, once its computer has it.
+    func show(_ thread: ThreadReference) {
+        replaceSheets { [self] in
+            tab = .threads
+            threadCovered = false
+            accounts.show(thread)
+        }
+    }
+
+    /// Opens the thread tapped in the drawer.
+    func choose(_ thread: ThreadTarget) {
+        drawer.close(.row)
+        threadCovered = false
+        accounts.show(thread)
+    }
+
+    /// Opens a new thread on the Threads tab in front, with the keyboard up where the user asked for one by name.
+    func startThread(by place: AnalyticsEvent.NewThreadPlace) {
+        Analytics.shared.capture(.newThreadOpened(place))
+        drawer.close(.new)
+        threadCovered = false
+        typesThread = place != .tab
+        accounts.startThread()
+    }
+
+    /// Opens the chat of `item`, at the card `task` waits on when it needs the user.
+    func openChat(of item: RosterItem, at task: WorkTask) {
+        if task.asksInChat { accounts.store(for: item.ref.computerId)?.requestCard(of: item.bot.id, task: task) }
+        choose(item.ref)
+    }
+
+    func openDetails(of item: RosterItem, on page: DetailsTab) {
+        accounts.store(for: item.ref.computerId)?.requestDetails(of: item.bot.id, on: page)
+        choose(item.ref)
+    }
+
+    /// Opens the More tab at `pages`, on one computer.
+    func showExtensions(_ pages: [ExtensionsPage], on computerId: ComputerID?) {
+        replaceSheets { [self] in
+            extensionsComputer = computerId
+            extensions = pages
+            tab = .more
+        }
+    }
+
+    /// Opens the workflows of one computer, and one of them (at one run, or one step's) when `workflowId` is set.
     func showWorkflows(on computerId: ComputerID, workflowId: String? = nil, runId: String? = nil, stepId: String? = nil) {
-        accounts.selection = nil
-        workflowComputer = computerId
-        pendingWorkflow = WorkflowDeepLink(computerId: computerId, workflowId: workflowId, runId: runId, stepId: stepId)
-        workflowEpoch += 1
-        tab = .workflows
+        showExtensions([.workflows] + (workflowId.map { [.workflow($0, runId: runId, stepId: stepId, link: UUID())] } ?? []), on: computerId)
     }
 
     func switchAccount(to userID: String?) {
@@ -230,16 +304,27 @@ final class AppStore {
         SharedStore.activeAccountID = userID
         storage.bots = []
         contextID = storage.id
-        tab = .bots
-        showComputers = false
-        marketplace = nil
-        pendingWorkflow = nil
-        pendingThread = nil
+        leavePlaces()
         (accounts, cloud) = Self.makeAccounts(storage, session: account)
         if rescan { accounts.lastError = Self.scanAgain }
         BotsWidgetFeed.reset()
         IconBadge.show(0)
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// What was open, back to how the app opens: an account or computers left behind take their pages along.
+    private func leavePlaces() {
+        tab = .bots
+        drawer.close(.left)
+        drawer.fillsScreen = false
+        chatCovered = false
+        threadCovered = false
+        typesThread = false
+        creating = nil
+        showComputers = false
+        showUsage = false
+        extensions = []
+        extensionsComputer = nil
     }
 
     /// Settings → Start over: signs out of every account and forgets every computer, key and cache
@@ -258,12 +343,8 @@ final class AppStore {
         SharedStore.activeAccountID = nil
         UserDefaults.standard.set(false, forKey: "onboardingCompleted")
         UserDefaults.standard.set(false, forKey: "withoutAccount")
-        showComputers = false
-        showStatus = false
         account.showSwitcher = false
-        marketplace = nil
-        pendingWorkflow = nil
-        tab = .bots
+        leavePlaces()
         contextID = storage.id
         (accounts, cloud) = Self.makeAccounts(storage, session: account)
         generation += 1
@@ -325,21 +406,14 @@ final class AppStore {
             }
         case "bot":
             guard let ref = storage.reference(from: url), accounts.store(for: ref.computerId) != nil else { return }
-            tab = .bots
-            accounts.selection = ref
+            show(ref)
         case "plugins":
-            accounts.selection = nil
-            tab = .bots
-            marketplace = currentStore?.computer.id
+            showExtensions([.marketplace], on: currentStore?.computer.id)
+        // Both over the tab in front, which stays as it was.
         case "usage":
-            accounts.selection = nil
-            tab = .settings
-            showStatus = false
-            showUsage = true
+            replaceSheets { [self] in showUsage = true }
         case "computers":
-            accounts.selection = nil
-            tab = .bots
-            showComputers = true
+            replaceSheets { [self] in showComputers = true }
         case "screen":
             currentStore?.screenRequest = ScreenRequest()
         case "workflows":
@@ -367,7 +441,6 @@ final class AppStore {
         let accounts = accountStore(storage, cloud)
         accounts.onConnected = { store in
             PushRegistrar.shared.syncDevice(with: store)
-            store.onUsageChanged = { _, _ in WidgetCenter.shared.reloadTimelines(ofKind: "CodyncUsage") }
         }
         accounts.onBotUpdated = { ref, bot in LiveActivities.shared.update(ref, bot: bot) }
         accounts.onRosterChanged = { [weak accounts] roster in
@@ -405,14 +478,8 @@ final class AppStore {
     /// The app as it opens, for the next picture of the made-up computers.
     func reopen() -> AccountStore {
         accounts.retire()
-        tab = .bots
-        showComputers = false
-        showStatus = false
-        showUsage = false
-        marketplace = nil
-        workflowComputer = nil
-        pendingWorkflow = nil
-        pendingThread = nil
+        account.showSwitcher = false
+        leavePlaces()
         (accounts, cloud) = Self.makeAccounts(storage, session: account)
         generation += 1
         return accounts
@@ -516,15 +583,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return
             }
             guard let botId else { return }
-            // A thread's alert opens the thread, over the Threads tab's list.
             if let threadId {
-                accounts.selection = nil
-                AppStore.shared.pendingThread = ThreadDeepLink(computerId: computerId, botId: botId, threadId: threadId)
-                AppStore.shared.tab = .threads
-                return
+                AppStore.shared.show(ThreadReference(computerId: computerId, botId: botId, name: .thread(threadId)))
+            } else {
+                AppStore.shared.show(BotReference(accountId: accounts.accountId, computerId: computerId, botId: botId))
             }
-            AppStore.shared.tab = .bots
-            accounts.selection = BotReference(accountId: accounts.accountId, computerId: computerId, botId: botId)
         }
     }
 
@@ -556,34 +619,25 @@ private final class BackgroundTime {
 }
 
 /// Asks WidgetKit to redraw the Bots widget (from the snapshot in `SharedStore`) only when
-/// something the widget shows changes (who is working / needs you / unread).
+/// something the widget shows changes (including tasks outside the chat).
 @MainActor
 enum BotsWidgetFeed {
-    private struct Snapshot: Equatable {
-        let computerId: ComputerID
-        let id: String
-        let name: String
-        let shape: String
-        let color: String
-        let status: String
-        let activity: String
-        let message: String?
-        let lastAt: Int64
-
-        init(_ bot: Bot, computerId: ComputerID) {
-            self.computerId = computerId
-            id = bot.id; name = bot.name; shape = bot.avatarShape; color = bot.avatarColor
-            status = bot.status; activity = bot.activity; message = bot.lastMessage; lastAt = bot.lastAt
-        }
-    }
-    private static var shown: [Snapshot]?
+    private static var shown: [WidgetBotState]?
     private static var scope: String?
 
     static func reset() { shown = nil; scope = nil }
 
     static func update(_ roster: [RosterItem], scope currentScope: String) {
-        let signature = roster.filter { !$0.bot.hidden }.map { Snapshot($0.bot, computerId: $0.ref.computerId) }
+        let visible = roster.filter { $0.bot.showsInWidgets }
+        let signature = visible.map { WidgetBotState($0.bot, computerId: $0.ref.computerId) }
         guard signature != shown || scope != currentScope else { return }
+        // Count the handled case once per transition, without recording the bot or its activity.
+        if let shown, scope == currentScope, shown.count == signature.count,
+           zip(shown, visible).contains(where: { old, item in
+               old.recoversOutsideChange(item.bot, computerId: item.ref.computerId)
+           }) {
+            Analytics.shared.capture(.widgetOutsideStatusRecovered)
+        }
         shown = signature
         scope = currentScope
         WidgetCenter.shared.reloadTimelines(ofKind: "CodyncBots")

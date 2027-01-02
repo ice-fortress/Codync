@@ -139,6 +139,85 @@ for (const tells of ['codync', 'qwen', 'opencode', 'kilo']) {
   })
 }
 
+// Told as Codync's own adapters and as Qwen Code do: the next turn begins as the last one ends, or as the agent answers.
+for (const tells of ['codync', 'qwen']) {
+  test(`what an agent begins right behind its answer is a reply of its own: ${tells}`, async () => {
+    await inGoalChat(`behind ${tells}`, { command: `${fixtureCommand(agent)} ${tells}` }, async ({ page, bot }) => {
+      const replies = page.locator('.transcript .message.agent')
+      await typeMessage(page, 'in one write: The build passed. | The tests passed.')
+      await expect(replies).toContainText(['Started.', 'The build passed.', 'The tests passed.'])
+      await expect(replies).toHaveCount(3)
+      await expect.poll(() => status(page, bot.id)).toBe('idle')
+      await test.info().attach('three replies', { body: await page.screenshot(), contentType: 'image/png' })
+    })
+  })
+}
+
+// DeepSeek Harness (`dsh`) tells of no round: it works on from its first reply on, and nothing says where its answer ends.
+for (const tells of ['codync', 'qwen', 'dsh']) {
+  test(`a message sent while an agent works towards a goal is answered at its next pause: ${tells}`, async () => {
+    await inGoalChat(`asked ${tells}`, { command: `${fixtureCommand(agent)} ${tells}` }, async ({ page, bot }) => {
+      const replies = page.locator('.transcript .message.agent')
+      const stop = page.locator('.composer').getByRole('button', { name: 'Stop', exact: true })
+      await typeMessage(page, 'go')
+      await expect(replies.filter({ hasText: 'Started.' })).toHaveCount(1)
+      if (tells !== 'dsh') await expect.poll(() => status(page, bot.id)).toBe('idle')
+      wake(bot, 'goal')
+      await expect.poll(() => begun(bot)).toBeGreaterThan(1)
+      await expect.poll(() => status(page, bot.id)).toBe('working')
+
+      await typeMessage(page, 'and now?')
+      // The steps up to the message are one reply, and its answer ends the next: what the agent goes on with is in neither.
+      const answer = tells === 'dsh' ? /Started\./ : /^step \d+.*Started\.$/s
+      await expect(replies).toHaveText([/^Started\.$/, /^step 1(?!\d)/, answer])
+      await expect(page.locator('.queued-row')).toHaveCount(0)
+      const answered = begun(bot)
+      await expect.poll(() => begun(bot)).toBeGreaterThan(answered + 3)
+      await expect.poll(() => status(page, bot.id)).toBe('working')
+      await test.info().attach('answered, and it goes on', { body: await page.screenshot(), contentType: 'image/png' })
+      await stop.click()
+      await expect(page.locator('.transcript').getByText('Stopped.', { exact: true })).toHaveCount(1)
+      await expect.poll(() => status(page, bot.id)).toBe('idle')
+      await expect(stop).toHaveCount(0)
+      await expect(replies).toHaveCount(3)
+      await test.info().attach('stopped', { body: await page.screenshot(), contentType: 'image/png' })
+    })
+  })
+}
+
+// The app has no Stop while the bot is idle: one pressed as a round ends reaches the host between two, where nothing runs.
+test('one Stop between two rounds ends what an agent goes on with by itself, until the next message', async () => {
+  await inGoalChat('between', { command: fixtureCommand(agent) }, async ({ page, bot }) => {
+    const replies = page.locator('.transcript .message.agent')
+    const stop = page.locator('.composer').getByRole('button', { name: 'Stop', exact: true })
+    const said = page.locator('.transcript').getByText('Stopped.', { exact: true })
+    await typeMessage(page, 'go')
+    await expect(replies.filter({ hasText: 'Started.' })).toHaveCount(1)
+    await expect.poll(() => status(page, bot.id)).toBe('idle')
+    await api(page, 'stop', { botId: bot.id })
+    wake(bot, 'goal')
+    // The round that begins all the same is stopped, and the chat says so.
+    await expect(said).toHaveCount(1)
+    await expect.poll(() => status(page, bot.id)).toBe('idle')
+    await expect(stop).toHaveCount(0)
+    const stopped = begun(bot)
+    await test.info().attach('stopped as it goes on', { body: await page.screenshot(), contentType: 'image/png' })
+
+    await typeMessage(page, 'still there?')
+    await expect(replies.filter({ hasText: 'Started.' })).toHaveCount(2)
+    await expect.poll(() => status(page, bot.id)).toBe('idle')
+    expect(begun(bot)).toBe(stopped)
+
+    // The message ended that Stop: what the agent goes on with after it runs until the next one.
+    wake(bot, 'goal')
+    await expect.poll(() => begun(bot)).toBeGreaterThan(stopped + 3)
+    await stop.click()
+    await expect(said).toHaveCount(2)
+    await expect.poll(() => status(page, bot.id)).toBe('idle')
+    await expect(stop).toHaveCount(0)
+  })
+})
+
 // An agent that only says it took a goal on thinks in silence before its next round.
 test('an agent that thinks before it goes on reads as working, and Stop ends it', async () => {
   await inGoalChat('silent', { command: `${fixtureCommand(agent)} dsh` }, async ({ page, bot }) => {

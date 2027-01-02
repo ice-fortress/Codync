@@ -1,5 +1,5 @@
 // The workflow graph the desktop canvas shares with the host. No React.
-// Host validate (host/src/workflows/graph.rs) is authoritative on save.
+// Host validate (host/crates/workflow/src/graph.rs) is authoritative on save.
 import { fill } from '../../../shared/fill.ts'
 
 export type NodeKind = 'trigger' | 'prompt' | 'agent' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
@@ -56,7 +56,8 @@ export interface Graph {
 }
 
 export interface WorkflowSummary {
-  location?: { project?: string; file: string }
+  starterOwner?: string
+  location?: { project?: string; file: string; readOnly?: boolean }
   id: string
   title: string
   revision: number
@@ -75,6 +76,7 @@ export interface WorkflowWebhook {
 
 export interface WorkflowDetail extends WorkflowSummary {
   createdAt: number
+  preview?: Graph
   graph: Graph
   source?: 'graph' | 'script'
   script?: string
@@ -101,6 +103,12 @@ export interface RunSummary {
 }
 
 export interface WorkflowStep {
+  phase?: string | null
+  agents?: string[]
+  moreStates?: Record<string, number>
+  supportsActivity?: boolean
+  canRetry?: boolean
+  foldedUnder?: string
   id: string
   nodeId: string
   attempt: number
@@ -119,7 +127,13 @@ export interface WorkflowStep {
   title: string
 }
 
+// Older hosts offered Retry on every failed canvas node.
+export function canRetryNode(step: Pick<WorkflowStep, 'canRetry' | 'status'>): boolean {
+  return step.canRetry ?? step.status === 'failed'
+}
+
 export interface RunDetail extends RunSummary {
+  workflowId?: string
   graph: Graph
   steps: WorkflowStep[]
 }
@@ -238,6 +252,8 @@ export function runStatusLabel(status: string | null | undefined) {
       return 'Done'
     case 'failed':
       return 'Failed'
+    case 'lost':
+      return 'Interrupted'
     case 'stopped':
       return 'Stopped'
     case 'skipped':
@@ -331,7 +347,7 @@ export function cloneGraphNewIds(graph: Graph, titleIds: () => string = newId): 
 }
 
 export function searchText(node: Node, botName?: (id: string) => string | undefined) {
-  return [nodeTitle(node, botName), fieldString(node.fields, 'task'), fieldString(node.fields, 'text'), fieldString(node.fields, 'question')]
+  return [nodeTitle(node, botName), fieldString(node.fields, 'label'), fieldString(node.fields, 'task'), fieldString(node.fields, 'text'), fieldString(node.fields, 'question')]
     .join('\n')
     .toLowerCase()
 }

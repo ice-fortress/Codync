@@ -15,21 +15,8 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: thread-command-chip.js
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-- tapOn: "Threads(, .*)?"
+- runFlow: subflows/start-app.yaml
+- runFlow: subflows/show-threads.yaml
 - extendedWaitUntil:
     visible: ".*${output.bot.task}.*"
     timeout: 20000
@@ -64,4 +51,3 @@ onFlowComplete:
 # The bubble reads as typed, the capsule's `/<skill id>` and the words in one element.
 - assertVisible: "/${output.skill.id} merge these"
 - takeScreenshot: thread-command-chip-bubble
-- runFlow: subflows/thread-back.yaml

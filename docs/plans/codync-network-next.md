@@ -91,8 +91,8 @@ The computers of one user reach each other with nothing to run and nothing to se
 - **Docs** in the same change: the feature doc, the design doc's "Next" list, the user manual (`teamwork.mdx`
   "Bots on your other computers", `cloud-assistants.mdx`), and privacy if what the cloud or relay sees changes.
 - **Process**: one worktree per package (`feat/network-ui`, …), the `after-code-change` workflow, minimal e2e on the Mac
-  (the desktop app through `npm run dev`, the iPhone simulator, the Android emulator, the terminal in tmux). Two hosts
-  on one Mac work for the network ([the earlier e2e](../features/codync-network.md#code-and-verification)).
+  (the desktop app through `npm run dev`, the iPhone simulator, the terminal in tmux), Android's
+  [in the cloud](../guides/test-stack/in-the-cloud.md). Two hosts on one Mac work for the network ([the earlier e2e](../features/codync-network.md#code-and-verification)).
 - Never name another product a feature copies, in code, docs or commits.
 
 ## 3. Codync's own relays as the default connector
@@ -144,7 +144,8 @@ What packages 1, 2, 4, 5 and 6 asked for, and what was chosen: [built packages](
 2.29.0 bounds roster entries, letters' ids and addresses, and what another computer offers. Left for later, each
 needing a design decision first:
 
-- Rules naming a computer by its key, not its name, which can be taken again after a removal.
+- Rules naming a computer by its key, not its name. (Built: a removed computer's name is never given out again, #1659,
+  and a rule that names nobody [says so](../features/codync-network/rules-that-name-nobody.md).)
 - Letters knocked into Claude Code and Codex sessions: the daemon offering those sessions only to computers an
   allow rule names. (Built: each letter's body inside a random boundary, a `<codync_network_message>` closed only by
   its delivery's nonce, and the reply command's sender-chosen values shell-quoted, `reach::as_text`.)

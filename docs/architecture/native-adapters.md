@@ -57,13 +57,7 @@ The host's side: `codync-host agent-native` (`host/src/main.rs`) runs `codync_ag
 | `session/request_permission` (to the host) | from `can_use_tool`; leaving plan mode is kind `switch_mode`, "Approve Plan" | from `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval` |
 | `elicitation/create` (to the host) | from an MCP server's `elicitation` | from `mcpServer/elicitation/request` (form mode; any other is declined; Codex's own approval of an MCP tool call, an empty form marked `codex_approval_kind: mcp_tool_call`, is a `session/request_permission` instead, on the running call it is about (`approval.rs`, [which the request doesn't name](../upstream-agents/codex.md)), answered `accept`, `accept` with `persist: session` where offered, `decline` or `cancel`), and each question of `item/tool/requestUserInput` as a one-field choice among its options, asked in turn (a secret one, or one left unanswered, ends the asking: Codex gets the answers it has and goes on without the rest) |
 
-For an enabled, installed connector with a [tool timeout](../features/marketplace/tool-timeouts.md),
-the host adds `dev.codync/toolTimeoutSec` to that server's ACP `_meta` after it recognizes the native
-Codex handshake. The adapter starts from `CODEX_CONFIG` and inserts its server overrides, translating
-that value to `tool_timeout_sec` in `config["mcp_servers.<effective-name>"]`. If an installed connector
-is renamed because its name matches a server in Codex's own configuration, the override uses the new
-name. New, resumed, loaded and forked sessions use the same conversion. Built-in and project servers,
-unconfigured connectors, and sessions on other adapters omit this private metadata.
+See [Codex tool timeouts](../features/marketplace/tool-timeouts.md#native-codex).
 
 After the answer to `session/new`, `load`, `resume` or `fork` has gone out, the session's `/` commands follow
 (`Agent::answered`), so the client files them under a session it knows. A `load` or `resume` of a session the CLI
@@ -72,9 +66,11 @@ turns (with no prompt waiting, or a `/compact` it hasn't begun, to answer what b
 the prompt's answer when that work ended after the turn's last model request began (the turn of its own follows
 for sure; [work](../features/work.md#background-work-its-agent-reports)). One that crossed a new prompt goes out at its
 own `result`, before that prompt's answer. A client that asks for them apart
-(`clientCapabilities._meta.codync.ownTurns`, a bot's own chat) gets each as it begins, after the prompt's answer, with
-the background work as it starts and ends, subagents too; `session/cancel` interrupts one as it does a prompt's. A turn Codex starts with no prompt waiting (towards a goal of
-the thread's) goes out as a `goal` task to a client that asks for either, and `session/cancel` interrupts it too
+(`clientCapabilities._meta.codync.ownTurns`, a bot's own chat) gets each as it begins, once the prompt's answer has gone
+out (`answered`, which `serve.rs` hands to every request and closes then), with
+the background work as it starts and ends, subagents too; `session/cancel` interrupts one as it does a prompt's. A turn Codex starts with no prompt waiting
+goes out as a `goal` task while the thread has an active goal, else as a `turn` one, to a client that asks for either;
+`session/cancel` interrupts it too, and nothing else when it names it (`_meta.codync.ownTurn`)
 (`codex/session/own_turn.rs`; [own turns](../features/chat-messages/own-turns.md)). A background task Claude Code stops
 listing, or every one when it exits, ends `lost`; its compaction
 summary as the compaction's `summary`: the user line the `compact_boundary` names as its kept messages' anchor
@@ -155,7 +151,14 @@ outright if that isn't over 7 s after the start (`NESTED_DEADLINE`). Codex goes 
 sign-in check (`backends/codex_login.rs`) too. Code that runs inside an adapter never stops a CLI with `Acp::kill`,
 which takes the host's 10 s.
 
+Claude Code's top-level `TaskList` replaces the plan. Successful `TaskCreate`, `TaskGet` and `TaskUpdate`
+results update individual items in the same reader. Failed calls and nested agents leave the plan alone.
+On resume the reader rebuilds confirmed items from the transcript. An update to an unknown item pauses
+plan changes until the next complete `TaskList`. The reader still accepts `TodoWrite` on models that use it.
+
 ## Analytics
+
+`claude_checklist_unreadable` counts completed task results the reader could not apply, without task data.
 
 `turn_finished` carries `adapter` (`codync-claude`, `codync-codex`), so these adapters' failures read apart
 ([analytics events](../reference/analytics-events.md)). A Claude Code the system refused to start for its command line

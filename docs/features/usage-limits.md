@@ -4,7 +4,7 @@ What the apps show about plan limits, read on the host from the agents on the co
 
 ## Which agents show
 
-Every Usage screen can list the agents that can report on this computer, each with a switch, behind the button beside the computer's name: the desktop's **Usage** page, the phones' **Settings > Usage limits** (the card under Show status on the Settings tab, which shows each agent's tightest limit before it's opened), and the terminal UI's `U` then `s`. The choice is per computer and lives on its host, so every app, widget, the menu bar and the notch island follow it.
+Every Usage screen can list the agents that can report on this computer, each with a switch, behind the button beside the computer's name: the desktop's **Usage** page, the phones' **Settings > Usage limits** (the card under Show status, which shows each agent's tightest limit before it's opened), and the terminal UI's `U` then `s`. The choice is per computer and lives on its host, so every app, widget, the menu bar and the notch island follow it.
 
 - **Default:** an agent shows when a bot on this computer runs it, as its own agent or a fallback. Being installed or signed in isn't enough: a Cursor app that's signed in stays off until a bot uses Cursor or the user turns it on.
 - **A choice wins over the default:** `setUsageShown {id, shown}` saves `usage.shown.<id>` in the host's kv and answers with the new `usage`.
@@ -89,8 +89,8 @@ at, At most, Every) unfolds under it. A host without a brake sends no field for 
 brakes the host has. Last in Work without you, **Allow the agent's own session messaging** (`agentMessaging`, a flat
 field, off by default) is a switch with no number, shown only for an agent that has its own messaging between
 sessions Codync can close (`null` otherwise): [bot
-collaboration](bot-collaboration.md#the-agents-own-session-messaging). The group editor has the same card with the group's two limits; the Network page (phones: the
-Network sheet) has one with the session wake-up limit.
+collaboration](bot-collaboration.md#the-agents-own-session-messaging). The group editor has the same card with the group's two limits; the Network page, on
+the phones too, has one with the session wake-up limit.
 
 Usage brakes (flat fields on the bot's row; percents 50 to 95 in steps of 5, `store::BRAKE_PERCENTS`, `BRAKE_STEP`):
 
@@ -115,7 +115,7 @@ only what changed; `hub::validate` refuses a number off its scale (min to max in
 | **Limit queued routine runs** (`routineQueue`) | bot | off, 16; 4–100 by 4 | A routine piling up runs: a delivery or retry is refused (`409`, the cloud queue retries) while this many of its runs wait to start | `routines::queue_cap`, `busy` | `routine_webhook_refused` `reason: busy` |
 | **Limit bots it creates** (`createdBots`) | bot | off, 20; 5–50 by 5 | A manager multiplying bots: `create_bot` is refused while this many bots under it are still there: the bots it made (`createdBy` is this bot), the bots those made, and so on (each bot it makes manages the team too, so the limit bounds the whole tree; a limit on a bot higher up the line counts too) | `chat::manage::check_created` | `team_managed` `error: limit` |
 | **Limit routines per change** (`createdRoutines`) | bot | off, 20; 5–50 by 5 | One `create_bot` / `update_bot` saving routines without end | `chat::manage::routines` | `team_managed` `error: limit` |
-| **Space out watchdog wake-ups** (`watchdogWakes`) | bot | off, 60 min; 15–240 by 15 | A stuck thread waking its bot again and again: at most once in this many minutes. Off, a stuck thread can wake it at every look, every 5 minutes | `work::watch::held` (`Skip::Cooldown`) | `watchdog_flagged` `reason: cooldown` |
+| **Space out watchdog wake-ups** (`watchdogWakes`) | bot | off, 60 min; 15–240 by 15 | A stuck thread waking its bot again and again: at most once in this many minutes. Off, a stuck thread can wake it at every look, every 5 minutes; a silent one, each time its silence has doubled | `work::watch::held` (`Skip::Cooldown`) | `watchdog_flagged` `reason: cooldown` |
 | **Limit rounds** (`groupRounds`) | group | off, 3; 1–10 by 1 | Members answering each other in a room without end: the room turn stops after this many rounds, with a notice | `chat::group::run`, `limited` | `group_turn_limited` (`limit`, `at`) |
 | **Limit replies** (`groupReplies`) | group | off, 10; 2–50 by 2 | The same, counted in replies across all rounds | `chat::group::run`, `limited` | `group_turn_limited` |
 | **Limit session wake-ups** (`sessionWakes`) | computer (Network) | off, 12 an hour; 2–60 by 2 | Two coding-agent sessions on this computer answering each other's letters unattended: a push wakes one session at most this many times an hour | `network::sessions::{wake_limit, may_wake}` | `network_session` `action: wake_limited` |

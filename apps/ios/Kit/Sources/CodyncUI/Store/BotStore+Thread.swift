@@ -64,11 +64,22 @@ extension BotStore {
         send(entry.data.text ?? "", to: thread, files: files, nonce: (local ? entry.data.clientNonce : nil) ?? UUID().uuidString)
     }
 
-    /// Whether this computer starts a thread the user asks for; false before hello or on older hosts.
-    public var startsThreads: Bool { hello?.startThread == true }
+    /// The draft of a new thread, one on each computer, whoever it is with.
+    static let newThreadDraft = "thread/new"
+
+    /// Whether this computer starts a thread the user asks for: taken to until its hello says otherwise (older hosts), so a new
+    /// thread's page is there to write on before the computer answers.
+    public var startsThreads: Bool { hello.map { $0.startThread == true } ?? true }
 
     /// Whether a thread may start here without a bot; false before hello or on older hosts.
     public var startsThreadsWithoutBot: Bool { startsThreads && hello?.threadsWithoutBot == true }
+
+    /// Whether a thread started here may name its place (`ThreadSetup.place`); false before hello or on older hosts.
+    var placesThreads: Bool { hello?.threadPlace == true }
+
+    /// The folder a thread without a bot works in when none is picked: nil, one of its own that this computer makes; on an
+    /// older host its home folder.
+    var plainThreadFolder: String? { hello?.threadFolders == true ? nil : hello?.home }
 
     /// A thread the user starts, opened by `text`: with `botId` on its settings, or with none on `setup`. The bot it went to and its task's id. Not replayed: a retry could start two.
     public func startThread(botId: String?, text: String, setup: ThreadSetup? = nil) async throws -> (botId: String, taskId: String) {
@@ -117,15 +128,12 @@ extension BotStore {
         olderThreads.retitle(taskId, of: botId, to: title)
     }
 
-    /// `taskId`'s task once sync brings it with a thread, or nil when it has none within `wait` (it waits behind
-    /// others, or never came). Android's `startThread` waits as long.
-    public func threadStarted(botId: String, taskId: String, wait: Duration = .seconds(10)) async -> WorkTask? {
-        let deadline = ContinuousClock.now + wait
-        while ContinuousClock.now < deadline {
-            if let task = bots[botId]?.work.first(where: { $0.id == taskId }), task.thread != nil { return task }
+    /// Returns once sync brings `taskId`'s task with a thread, or after `most` (it waits behind others, or never came).
+    func waitForThread(botId: String, taskId: String, at most: Duration) async {
+        let deadline = ContinuousClock.now + most
+        while ContinuousClock.now < deadline, bots[botId]?.work.first(where: { $0.id == taskId })?.thread == nil {
             // ponytail: polls the roster; an observation stream if this ever needs to be instant.
-            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return nil }
+            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
         }
-        return nil
     }
 }

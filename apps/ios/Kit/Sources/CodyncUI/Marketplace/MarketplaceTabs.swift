@@ -2,9 +2,9 @@ import CodyncKit
 import SwiftUI
 
 extension MarketplaceView {
-    var extensionRail: some View {
+    var sectionRail: some View {
         VStack(alignment: .leading, spacing: Space.s4) {
-            ForEach(ExtensionSection.allCases) { item in
+            ForEach(MarketplaceSection.allCases) { item in
                 let on = section == item
                 Button {
                     withAnimation(Motion.morph) { section = item }
@@ -150,7 +150,7 @@ extension MarketplaceView {
 /// The end of a list the registry continues. In view, it asks for the page at `cursor`, and again each
 /// time the cursor moves on while it stays in view. After a failure it shows Try again, and asks again
 /// once it scrolls back into view.
-private struct LoadMoreRow: View {
+struct LoadMoreRow: View {
     let cursor: String
     let failed: Bool
     let load: () async -> Void

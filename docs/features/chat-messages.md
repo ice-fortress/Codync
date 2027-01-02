@@ -207,7 +207,8 @@ it, and its last message is a reply. How each agent tells of one, how it stops, 
 
 ## While it works
 
-The working line under the last message shows the bot's activity; composing a `send_message`
+The working line under the last message shows the bot's activity ([a turn's start](chat-messages/turn-start.md) has its
+own waits, [an agent that says nothing](chat-messages/silent-turns.md) a card); composing a `send_message`
 reads as **Typing…** (`activity()` in `agent/bot/tool_entry.rs`). The activity indicator shows an
 animated orb, a short status and elapsed time, in a pill no wider than an agent bubble whose status
 truncates to one line. Replies arrive as complete messages.
@@ -274,8 +275,9 @@ to a symbol; a call without `tool` (a command, a file, an older host) keeps its 
 - **Arguments:** the host keeps a call's arguments as `input` (ACP's `rawInput`), with every value under a key
   that names a credential (`token`, `secret`, `password`, `apiKey`, `authorization`, `cookie` …) replaced by
   `••••`, strings cut at 400 characters, 24 items and 4 levels deep, and at most about 6 KB in all (past it, only
-  the top level, briefly) (`agent/bot/tool_input.rs`). Opening a call shows them as name and value rows above its
-  output; an approval card shows them instead of the raw request.
+  the top level, briefly) (`agent/bot/tool_input.rs`; [what is kept whole](context-and-memory/whole-step-texts.md) stays
+  on the host). Opening a call shows them as name and value rows above its output; an approval card shows them instead
+  of the raw request.
 - **Approval cards**: what one shows [while it waits](chat-messages/approval-cards.md), and the line [an answered one](chat-messages/answered-requests.md) folds to.
 - The same title is the working line (`activity`), the approval's **Needs approval: {tool}** (whose slot the
   clients translate too) and the push.

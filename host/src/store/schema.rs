@@ -592,6 +592,15 @@ impl Store {
                 rev INTEGER NOT NULL, kind TEXT NOT NULL, turn INTEGER NOT NULL, data TEXT NOT NULL,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);",
         )?;
+        c.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workflow_executions(
+            step_id TEXT PRIMARY KEY REFERENCES workflow_steps(id) ON DELETE CASCADE,
+            agents TEXT NOT NULL);",
+        )?;
+        c.execute_batch(crate::workflows::native::TABLES)?;
+        if !c.prepare("SELECT 1 FROM pragma_table_info('native_workflow_runs') WHERE name='branch'")?.exists([])? {
+            c.execute_batch("ALTER TABLE native_workflow_runs ADD COLUMN branch TEXT;")?;
+        }
         c.execute_batch(crate::workflows::definitions::TABLES)?;
         c.execute_batch(crate::workflows::definitions::location::TABLES)?;
         c.execute_batch(super::archive::TABLES)?;
@@ -601,6 +610,7 @@ impl Store {
         c.execute_batch(super::durable::TABLES)?;
         c.execute_batch(super::rounds::TABLES)?;
         c.execute_batch(super::rounds::records::TABLES)?;
+        c.execute_batch(super::step_texts::TABLES)?;
         // An older one waits for the host that will serve it: `codync-host install` or `reset-token` may open it here
         // while the host before goes on writing it.
         if version(&c)? == 0 {

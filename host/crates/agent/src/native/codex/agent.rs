@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 /// The name it answers `initialize` with.
 pub const NAME: &str = "codync-codex";
@@ -72,7 +72,13 @@ impl CodexAgent {
         Ok(fields)
     }
 
-    async fn answer(&self, client: Arc<Client>, method: &str, params: Value) -> Result<Value, RpcError> {
+    async fn answer(
+        &self,
+        client: Arc<Client>,
+        method: &str,
+        params: Value,
+        answered: oneshot::Receiver<()>,
+    ) -> Result<Value, RpcError> {
         match method {
             "initialize" => {
                 let asked = &params["clientCapabilities"];
@@ -109,7 +115,8 @@ impl CodexAgent {
                 archived.map(|()| json!({}))
             }
             "session/prompt" => {
-                self.session(&params).await?.prompt(&params["prompt"], &params["_meta"]["outputSchema"]).await
+                let schema = &params["_meta"]["outputSchema"];
+                self.session(&params).await?.prompt(&params["prompt"], schema, answered).await
             }
             "_session/steering" => self.session(&params).await?.steer(&params["prompt"]).await,
             "session/set_mode" => {
@@ -132,15 +139,21 @@ impl CodexAgent {
 }
 
 impl Agent for CodexAgent {
-    async fn request(self: Arc<Self>, client: Arc<Client>, method: String, params: Value) -> Result<Value, RpcError> {
-        self.answer(client, &method, params).await
+    async fn request(
+        self: Arc<Self>,
+        client: Arc<Client>,
+        method: String,
+        params: Value,
+        answered: oneshot::Receiver<()>,
+    ) -> Result<Value, RpcError> {
+        self.answer(client, &method, params, answered).await
     }
 
     async fn notification(self: Arc<Self>, _client: Arc<Client>, method: String, params: Value) {
         if method == "session/cancel"
             && let Ok(session) = self.session(&params).await
         {
-            session.cancel().await;
+            session.cancel(params["_meta"]["codync"]["ownTurn"].as_str()).await;
         }
     }
 
@@ -432,6 +445,28 @@ mod tests {
         assert_eq!(host.told(), [] as [String; 0], "one that doesn't ask hears of none");
     }
 
+    #[tokio::test]
+    async fn a_turn_codex_begins_by_itself_is_a_goals_while_one_is_active() {
+        let mut host = Host::open(false, own_turns_meta()).await;
+        for (goes_on, kind) in [("goal 1", "goal"), ("report 1", "turn"), ("goal 1", "goal")] {
+            host.prompt(goes_on).await;
+            let began = host.hears(|update| update["sessionUpdate"] == "async_task_spawned").await;
+            assert_eq!(began["taskType"], kind, "{goes_on}");
+            host.told();
+        }
+    }
+
+    /// The host passes a Stop on to each turn that begins after it: that one may be over by the time it comes.
+    #[tokio::test]
+    async fn a_cancel_of_a_turn_codex_began_that_is_over_isnt_the_next_prompts() {
+        let mut host = Host::open(false, own_turns_meta()).await;
+        host.prompt("goal 1").await;
+        host.hears(|update| update["asyncTaskId"] == "own-1" && update["state"] == "completed").await;
+        let named = json!({"sessionId": "t1", "_meta": {"codync": {"ownTurn": "own-1"}}});
+        host.write(json!({"method": "session/cancel", "params": named})).await;
+        assert_eq!(host.prompt("nothing").await["stopReason"], "end_turn");
+    }
+
     /// Codex begins it at once, here while the prompt's answer still waits on what the turn left running.
     #[tokio::test]
     async fn a_turn_codex_begins_by_itself_comes_after_the_answer_of_the_prompt_before() {
@@ -463,7 +498,8 @@ mod tests {
     #[tokio::test]
     async fn a_cancel_stops_a_turn_codex_began_by_itself_and_what_it_runs() {
         let mut host = working_by_itself("workspace").await;
-        host.write(json!({"method": "session/cancel", "params": {"sessionId": "t1"}})).await;
+        let named = json!({"sessionId": "t1", "_meta": {"codync": {"ownTurn": "own-1"}}});
+        host.write(json!({"method": "session/cancel", "params": named})).await;
         host.until(|line| line["params"]["update"]["state"] == "stopped").await;
         let answer = host.prompt("start build").await;
         assert_eq!(answer["stopReason"], "end_turn", "the stop was that turn's alone");

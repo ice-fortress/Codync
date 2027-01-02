@@ -12,19 +12,8 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: usage-chooser.js
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-- tapOn: "Settings"
+- runFlow: subflows/start-app.yaml
+- runFlow: subflows/settings.yaml
 - tapOn: "Usage limits.*"
 - tapOn: "Choose and arrange"
 - assertVisible: "On by default for the agents your bots run."

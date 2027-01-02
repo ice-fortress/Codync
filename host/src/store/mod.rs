@@ -18,6 +18,7 @@ mod plans;
 mod remote_activity;
 pub mod rounds;
 mod schema;
+mod step_texts;
 mod workspaces;
 
 pub use actions::{ActionRow, ActionState, Move};
@@ -36,6 +37,7 @@ pub use model::{
 pub use plans::Plan;
 pub use remote_activity::RemoteActivity;
 pub use schema::SCHEMA;
+pub use step_texts::{StepPart, StepText};
 
 use crate::LockExt;
 use anyhow::Result;
@@ -116,6 +118,12 @@ impl Store {
     /// Deletes every row whose value starts with `prefix`; returns how many went.
     pub fn kv_delete_values(&self, prefix: &str) -> Result<usize> {
         Ok(self.db.locked().execute("DELETE FROM kv WHERE substr(v, 1, length(?1)) = ?1", [prefix])?)
+    }
+
+    /// Delete all keys with this literal prefix in one statement, including keys no longer in memory.
+    pub(crate) fn kv_delete_prefix(&self, prefix: &str) -> Result<()> {
+        self.db.locked().execute("DELETE FROM kv WHERE substr(k, 1, length(?1)) = ?1", [prefix])?;
+        Ok(())
     }
 
     /// Keys starting with `prefix`.

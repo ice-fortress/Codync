@@ -1,4 +1,4 @@
-# A computer's Network sheet on the phones (docs/features/codync-network.md, Ceilings): its rules read-only, one line
+# A computer's Network page on the phones (docs/features/codync-network.md, Ceilings): its rules read-only, one line
 # each, with the two levels between allow and deny by name, `Ask: …` and `Auto: …`. Rules are changed on a computer, so
 # the script sets them on the host. The phone must already be signed in and paired with the host (a worktree's sandbox,
 # docs/guides/dev-app.md#worktree-sandboxes), so run it apart from `welcome`, whose clearState undoes that:
@@ -14,50 +14,19 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: network-rules.js
+- runFlow: subflows/start-app.yaml
 - runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-# `when` doesn't wait: first let the spinner give way to first-run setup or the tabs.
-- extendedWaitUntil:
-    visible: "(Connect a computer|Settings)"
-    timeout: 20000
-- runFlow:
-    when:
-      visible: "Skip"
-    commands:
-      - tapOn: "Skip"
-# The bot list's filter button (top right; named Computers and how many are connected) opens a menu that leads there.
-- runFlow:
-    when:
-      notVisible: "Manage computers"
-    commands:
-      - tapOn: "Computers, .*Filter conversations"
-- runFlow:
-    when:
-      visible: "Manage computers"
-    commands:
-      - tapOn: "Manage computers"
-- scrollUntilVisible:
-    element: "Network"
-    centerElement: true
-- tapOn: "Network"
+    file: subflows/extension.yaml
+    env:
+      CARD: "Network"
 - extendedWaitUntil:
     visible: "Who may message bots here"
     timeout: 20000
 - assertVisible: "Ask: any bot on any computer → any bot here"
 - assertVisible: "Auto: any bot on any computer → any bot here"
 - assertNotVisible: "Deny: .*"
+# One whose computer isn't in the network says under it that it has no effect.
+- assertVisible: "(?s).*No effect: maestro-gone isn't in this network\\..*"
 # What a computer no rule matches gets is the last row; changed, it says the level it comes with.
 # iOS reads a row as one element, Android each text apart.
 - runFlow:

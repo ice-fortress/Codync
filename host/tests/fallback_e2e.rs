@@ -561,21 +561,22 @@ async fn a_recap_for_an_agent_whose_window_is_known_reaches_back_to_the_users_ea
     // messages longer than a chat line carries.
     std::fs::write(folder.join("primary.window"), "").unwrap();
     std::fs::write(folder.join("primary.work"), "").unwrap();
-    for n in 0..8 {
+    for n in 0..16 {
         host.reply(&bot, &format!("Step {n} of the migration{}", ", then the next table".repeat(70))).await;
     }
     std::fs::remove_file(folder.join("primary.work")).unwrap();
     std::fs::write(folder.join("primary.limit"), "").unwrap();
     host.reply(&bot, "Fix the login tests").await;
 
-    // The fallback never said how wide its window is: it gets the latest messages, as ever.
+    // The unknown window fits the latest exchange and some earlier inputs, but not all sixteen.
     let standin = last_prompt(&host, &bot, "standin");
-    assert!(standin.contains("<handoff>") && standin.contains("Step 7 of the migration"), "{standin}");
+    assert!(standin.contains("<handoff>") && standin.contains("Step 15 of the migration"), "{standin}");
     assert!(
-        !standin.contains("Step 0 of the migration") && !standin.contains("What the user said before"),
+        !standin.contains("Step 0 of the migration") && standin.contains("Earlier inputs with their original speakers"),
         "{standin}"
     );
     assert!(standin.contains("Not every earlier message is repeated here"), "{standin}");
+    assert!(standin.contains("Some words are missing"), "{standin}");
     // The ledger is of the turns before; what the agent did in this one before it stopped is in the takeover alone.
     let ledger = &standin[standin.find("<ledger>").unwrap()..standin.find("</ledger>").unwrap()];
     assert!(ledger.contains("Files changed, newest first:\n- primary.txt (modified)\n"), "{ledger}");
@@ -593,7 +594,7 @@ async fn a_recap_for_an_agent_whose_window_is_known_reaches_back_to_the_users_ea
     host.call("switchBack", json!({"botId": bot})).await;
     host.reply(&bot, "Thanks").await;
     let last = last_prompt(&host, &bot, "primary");
-    let earlier = last.find("What the user said before the latest messages").expect(&last);
+    let earlier = last.find("Earlier inputs with their original speakers").expect(&last);
     let step = last.find("\"Step 0 of the migration").expect(&last);
     assert!(earlier < step && step < last.find("The latest messages").unwrap(), "{last}");
     assert!(last.contains("- Bot: \"standin answered\""), "{last}");
@@ -687,18 +688,20 @@ async fn a_signed_out_agent_hands_the_turn_over_and_asks_to_sign_in() {
     assert!(last_prompt(&host, &bot, "primary").contains("Thanks"));
 }
 
+/// A bot on `model` of agent `primary`, as `backend`, with another agent to move on to.
+async fn on_model(host: &Host, backend: &str, model: &str) -> String {
+    let bot = json!({"name": model, "backend": backend, "command": agent("primary"), "model": model, "connectors": [],
+        "notify": false, "fallbacks": [{"backend": "codex", "command": agent("standin")}]});
+    host.call("createBot", bot).await["bot"]["id"].as_str().expect("id is a string").to_owned()
+}
+
 /// #840: `OpenCode` answers any provider's 401 as ACP's auth-required error. One provider's key refused rests that
 /// model alone: the login stays signed in for the bots on its other providers.
 #[tokio::test]
 async fn one_providers_refusal_rests_its_model_and_not_the_login() {
     let host = Host::start().await;
-    let fallbacks = json!([{"backend": "codex", "command": agent("standin")}]);
-    let on = async |model: &str| {
-        let bot = json!({"name": model, "backend": "opencode", "command": agent("primary"), "model": model,
-            "connectors": [], "notify": false, "fallbacks": fallbacks});
-        host.call("createBot", bot).await["bot"]["id"].as_str().expect("id is a string").to_owned()
-    };
-    let (refused, other) = (on("gateway/glm").await, on("other/mini").await);
+    let (refused, other) =
+        (on_model(&host, "opencode", "gateway/glm").await, on_model(&host, "opencode", "other/mini").await);
     let asks = r#"{"code": -32000, "message": "Authentication required: provider authentication required"}"#;
     std::fs::write(host.workspace(&refused).join("primary.error.json"), asks).unwrap();
 
@@ -726,6 +729,29 @@ async fn one_providers_refusal_rests_its_model_and_not_the_login() {
     host.call("send", json!({"botId": refused, "text": "Again"})).await;
     let failed = wait_for(&host, &refused, "failure", |e| e["data"]["style"] == "error").await;
     assert!(failed["data"]["text"].as_str().unwrap().contains("The provider gateway refused"), "{failed}");
+}
+
+/// `OpenRouter` refuses a request that asks for more tokens than the account's credit covers. There is credit left, so
+/// only that model rests: a bot on a cheaper one of the login is still answered there.
+#[tokio::test]
+async fn a_model_too_dear_for_the_credit_left_rests_and_not_the_login() {
+    let host = Host::start().await;
+    let (dear, cheap) = (on_model(&host, "custom", "big").await, on_model(&host, "custom", "small").await);
+    let words = "Internal error: This request requires more credits, or fewer max_tokens. You requested up to 32000 \
+                 tokens, but can only afford 1200.";
+    let refused = json!({"code": -32603, "message": words}).to_string();
+    std::fs::write(host.workspace(&dear).join("primary.error.json"), refused).expect("write the test file");
+
+    host.reply(&dear, "Hello").await;
+    let line = wait_for(&host, &dear, "switch line", |e| e["data"]["agentSwitch"].is_object()).await;
+    assert_eq!(line["data"]["agentSwitch"]["reason"], "outOfCredits", "{line}");
+    let resting = bot_value(&host, &cheap).await["resting"].clone();
+    let rests: Vec<_> = resting.as_array().expect("resting is a list").iter().map(|r| r["model"].as_str()).collect();
+    assert_eq!(rests, [Some("big")], "the login itself doesn't rest: {resting}");
+
+    host.reply(&cheap, "Hello").await;
+    let reply = wait_for(&host, &cheap, "reply", |e| e["kind"] == "agent" && e["data"]["final"] == true).await;
+    assert_eq!(reply["data"]["text"], "primary answered", "a bot on a cheaper model stays on the login");
 }
 
 /// How `CodeBuddy`'s CLI (`WorkBuddy`'s) says it's signed out: a refusal with the error in its meta.
@@ -948,6 +974,25 @@ async fn a_switch_the_user_makes_carries_the_conversation_and_says_so() {
     assert!(!last.contains("<handoff>") && !last.contains("Fix the login tests"), "{last}");
     let dropped = wait_for(&host, &bot, "dropped line", |e| e["id"] == back["id"] && state(e, "switched")).await;
     assert_eq!(dropped["data"]["text"], "Switched: Codex → Custom command");
+}
+
+#[tokio::test]
+async fn ten_switches_keep_the_original_limit_and_the_correction_without_nesting_recaps() {
+    let host = Host::start().await;
+    let bot = relay_bot(&host).await;
+    host.reply(&bot, "Inspect only, never publish. Use shard 1.").await;
+    host.reply(&bot, "Correction: use shard 2.").await;
+    for hop in 0..10 {
+        let (backend, name) = if hop % 2 == 0 { ("codex", "standin") } else { ("custom", "primary") };
+        host.call("updateBot", json!({"id": bot, "backend": backend, "command": agent(name)})).await;
+        let request = format!("Check status for hop {hop}.");
+        host.reply(&bot, &request).await;
+        let prompt = last_prompt(&host, &bot, name);
+        assert_eq!(prompt.matches("<handoff>").count(), 1, "hop {hop}");
+        assert_eq!(prompt.matches(&request).count(), 1);
+        assert!(prompt.contains("Inspect only, never publish.") && prompt.contains("Correction: use shard 2."));
+        println!("hop {hop}: {} input bytes", prompt.len());
+    }
 }
 
 #[tokio::test]
@@ -1686,4 +1731,25 @@ async fn a_follow_up_out_of_usage_moves_to_the_next_agent() {
     wait_for(&host, &bot, "the fallback's reply", |e| e["data"]["text"] == "standin answered").await;
     let heard = last_prompt(&host, &bot, "standin");
     assert!(heard.contains("Check the build") && heard.contains("Watch the build"), "{heard}");
+}
+
+#[tokio::test]
+async fn a_removed_fallback_readded_after_new_session_never_resumes_the_old_chat() {
+    let host = Host::start().await;
+    let fallbacks = json!([{"backend": "codex", "command": agent("standin")}]);
+    let cfg = json!({"name":"Relay","backend":"custom","command":agent("primary"),
+        "connectors":[],"notify":false,"fallbacks":fallbacks});
+    let bot = host.call("createBot", cfg).await["bot"]["id"].as_str().unwrap().to_owned();
+    let folder = host.home.join("bots").join(&bot).join("workspace");
+    std::fs::write(folder.join("primary.limit"), "").unwrap();
+    host.reply(&bot, "First conversation").await;
+    assert!(last_prompt(&host, &bot, "standin").contains("First conversation"));
+    host.call("updateBot", json!({"id":bot,"fallbacks":[]})).await;
+    host.call("newSession", json!({"botId":bot})).await;
+    host.call("updateBot", json!({"id":bot,"fallbacks":fallbacks})).await;
+    host.reply(&bot, "Fresh conversation").await;
+    let log = host.log(&bot, "standin.jsonl");
+    assert!(last_prompt(&host, &bot, "standin").contains("Fresh conversation"));
+    assert_eq!(log.iter().filter(|r| r["method"] == "session/resume").count(), 0);
+    assert_eq!(log.iter().filter(|r| r["method"] == "session/new").count(), 2);
 }

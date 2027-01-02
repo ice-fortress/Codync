@@ -17,6 +17,8 @@ pub mod rest;
 
 pub use reason::Reason;
 
+use crate::LockExt;
+use crate::agent::login_profiles::Login;
 use crate::hub::Hub;
 use crate::store::{BotConfig, Fallback, Store};
 use anyhow::{Result, bail};
@@ -107,6 +109,13 @@ pub fn step_rest(store: &Store, cfg: &BotConfig, step: usize, now: i64) -> Optio
         let model = rest::model_key(backend(cfg, step), model_for(store, cfg, step, now).as_deref());
         rest::model_resting(store, &on, &model, now)
     })
+}
+
+/// Whether what `key` names rests at `now`: a login, or the model of a `step_key` on it.
+pub fn rests(store: &Store, key: &str, now: i64) -> bool {
+    let Some((login, model)) = key.split_once('\n') else { return rest::get(store, key, now).is_some() };
+    let model = rest::model_key(login::backend_of(login), Some(model));
+    rest::model_resting(store, login, &model, now).is_some()
 }
 
 /// The steps, in order, that `passed` doesn't pass over: by their login, or their `step_key` on the model they run at
@@ -204,6 +213,11 @@ pub fn login(cfg: &BotConfig, step: usize) -> String {
     fallback_at(cfg, step).map_or_else(|| login::of(cfg), step_login)
 }
 
+/// What the user signs in to for each step of `cfg`'s chain, in order (`login` tells commands apart too).
+pub fn sign_ins(store: &Store, cfg: &BotConfig) -> impl Iterator<Item = Login> {
+    (0..steps(cfg)).map(move |step| Login::of(store, &effective(cfg, step)))
+}
+
 /// For each agent of a list that came in order without what it can't show (a bot's own tools), the saved step it stands for: the n-th step of an agent is the n-th saved one of it.
 pub fn saved_steps<'a>(saved: &'a [Fallback], agents: &[&str]) -> Vec<Option<&'a Fallback>> {
     let nth = |i: usize| agents[..i].iter().filter(|a| **a == agents[i]).count();
@@ -287,10 +301,31 @@ pub fn watch_rests(hub: &std::sync::Arc<Hub>) {
     });
 }
 
-/// `login`'s rest is over (it answered, the user asked for it again, it's signed in): bots that use it show it.
-pub fn end_rest(hub: &Hub, login: &str) {
-    if rest::clear(&hub.store, login) {
-        tell_bots(hub, login);
+/// A check of a login's usage landed: a limit it shows was reset early no longer rests the login, which its bots show,
+/// and turns that waited for it go out.
+pub fn usage_checked(hub: &Hub, check: &rest::Check) {
+    for login in check.end_rests(&hub.store, crate::store::now_ms()) {
+        tell_bots(hub, &login);
+        let resent = resend::limit_reset(hub, &login);
+        crate::analytics::limit_reset_early(hub, check.agent, resent);
+    }
+}
+
+/// Whether the agent heading `cfg`'s chain rests for a usage limit though its login had room when it was last read: a
+/// limit reset early that still holds it, unless no window shows that limit.
+pub fn rests_with_room(hub: &Hub, cfg: &BotConfig) -> bool {
+    let limited = head_rest(&hub.store, cfg, crate::store::now_ms()).is_some_and(|r| r.reason == Reason::UsageLimit);
+    let family = Family::of(&cfg.backend, cfg.model.as_deref());
+    limited && rest::has_room(&hub.usage.locked(), &cfg.backend, cfg.login_profile.as_deref(), family)
+}
+
+/// The agent `on` runs answered, or the user asked for it again: its login's rest is over, and its model's there. Bots
+/// that use it show it.
+pub fn end_rest(hub: &Hub, on: &BotConfig) {
+    let (login, model) = (login::of(on), rest::model_key(&on.backend, on.model.as_deref()));
+    let model_rested = rest::clear_model(&hub.store, &login, &model);
+    if rest::clear(&hub.store, &login) || model_rested {
+        tell_bots(hub, &login);
     }
 }
 
@@ -301,7 +336,8 @@ pub fn end_rest(hub: &Hub, login: &str) {
 /// (`given_keys`); one that only waits for a limit doesn't (`resend::signed_in`).
 pub fn signed_in(hub: &Hub, backend: &str, login_profile: Option<&str>) {
     for login in rest::signed_out(&hub.store, backend, login_profile) {
-        end_rest(hub, &login);
+        rest::clear(&hub.store, &login);
+        tell_bots(hub, &login);
     }
     let on_login = |l: &str| login::backend_of(l) == backend && login::login_profile(l) == login_profile;
     resend::signed_in(hub, on_login);
@@ -396,6 +432,17 @@ mod tests {
             })
             .collect();
         cfg
+    }
+
+    #[test]
+    fn a_step_rests_with_its_model_and_a_login_by_itself() {
+        let store = Store::open(std::path::Path::new(":memory:")).expect("a store");
+        rest::record_model(&store, "claude", "opus", Reason::UsageLimit, 0, Some(10));
+        assert!(rests(&store, &step_key("claude", Some("opus")), 5) && rests(&store, &step_key("claude", None), 5));
+        assert!(!rests(&store, &step_key("claude", Some("sonnet")), 5) && !rests(&store, "claude", 5));
+        rest::record(&store, "codex", Reason::SignedOut, 0, None);
+        assert!(rests(&store, "codex", 5));
+        assert!(!rests(&store, &step_key("claude", Some("opus")), 10), "its limit reset");
     }
 
     #[test]

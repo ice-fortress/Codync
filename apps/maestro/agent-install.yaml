@@ -9,31 +9,21 @@ appId: com.pokai.Codync.ios.dev
 tags:
   - agent-install
 ---
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
+- runFlow: subflows/start-app.yaml
 - runFlow:
     file: subflows/open-link.yaml
     env:
-      FROM: ".*Filter conversations.*"
+      FROM: "Bots.*"
       LINK: codync-dev://plugins
-      EXPECT: "Extensions"
-- scrollUntilVisible:
-    element: "Kilo"
-    centerElement: true
-    timeout: 60000
-- tapOn: "Kilo"
+      EXPECT: "Credentials"
+# By its name, not by scrolling to it: on one of GitHub's Macs `scrollUntilVisible` went down the whole list and never saw
+# the row, on both tries (2027-01-01). Return closes the keyboard.
+- tapOn: "Search agents, connectors and skills"
+- inputText: "Kilo"
+- pressKey: Enter
+- tapOn:
+    text: "Kilo"
+    below: "Agents come from the ACP registry.*"
 # The step's button, beside its title (which reads "Install" too). It reads "Details" when an earlier run left the
 # install failed, and stands higher than the title then, so not by its place in the order.
 - tapOn:

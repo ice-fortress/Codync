@@ -1,5 +1,7 @@
+mod project_scripts;
+
 use crate::store::Store;
-use crate::workflows::{default_graph, script::tests::body, store};
+use crate::workflows::{default_graph, script::fixtures::body, store};
 use std::{fs, path::PathBuf};
 
 struct Home(PathBuf);
@@ -31,7 +33,8 @@ fn a_failed_upgrade_retries_without_losing_the_original_or_rotating_the_hook() {
     let home = Home::new();
     let db = home.open();
     db.save_bot(
-        &serde_json::from_value(serde_json::json!({"id":"dev","name":"Dev","backend":"claude","cwd":"/tmp"})).unwrap(),
+        &serde_json::from_value(serde_json::json!({"id":"dev","name":"Dev","backend":"claude","cwd":"/nowhere"}))
+            .unwrap(),
     )
     .unwrap();
     let personal = store::create(&db, "Private", None, None, None).unwrap();
@@ -262,6 +265,9 @@ fn linking_moves_one_script_and_keeps_access_and_history_across_restart() {
     let file = project.0.join(".codync/workflows").join(format!("{id}.js"));
     let data = fs::read(&local).unwrap();
     super::location::transfer(&db, &id, 2, Some(&root)).unwrap();
+    let found = super::project::list(&db).unwrap();
+    assert_eq!(found["files"][0]["workflowId"], id);
+    assert!(super::project::review(&db, &root, &format!(".codync/workflows/{id}.js"), None).is_err());
     assert_eq!(store::load(&db, &id).unwrap().unwrap().0["enabled"], false);
     assert_eq!(fs::read(&file).unwrap(), data);
     assert!(!local.exists());
@@ -499,10 +505,140 @@ fn upgrade_changes_only_approved_project_files_in_place() {
 }
 
 #[test]
+fn a_project_source_never_moves_or_changes_and_edits_require_another_review() {
+    let home = Home::new();
+    let project = Home::new();
+    let db = home.open();
+    let root = register_project(&db, &project);
+    let dir = project.0.join(".claude/workflows");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("verify.js");
+    let first = "export const meta = {name:'Verify'}\nreturn 'first'";
+    let next = first.replace("first", "second");
+    fs::write(&file, first).unwrap();
+    let rows = super::project::list(&db).unwrap();
+    assert_eq!(rows["files"][0]["file"], "verify.js");
+    assert_eq!(store::list(&db).unwrap(), Vec::<serde_json::Value>::new());
+    let preview = super::project::review(&db, &root, "verify.js", None).unwrap();
+    let digest = preview["digest"].as_str().unwrap();
+    fs::write(&file, &next).unwrap();
+    assert!(super::project::review(&db, &root, "verify.js", Some(digest)).is_err());
+    fs::write(&file, first).unwrap();
+    let approved = super::project::review(&db, &root, "verify.js", Some(digest)).unwrap();
+    let id = approved["id"].as_str().unwrap();
+    assert!(super::project::review(&db, &root, "verify.js", Some(digest)).is_err());
+    assert_eq!(store::list_owned(&db, "dev").unwrap(), Vec::<serde_json::Value>::new());
+    assert!(super::location::transfer(&db, id, 1, None).is_err());
+    assert!(super::location::transfer(&db, id, 1, Some(&root)).is_err());
+    assert!(store::save_script(&db, id, 1, Some(&next), None).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+    assert!(!home.folder().join(format!("{id}.js")).exists());
+    drop(db);
+    let db = home.open();
+    let (wf, mut graph) = store::load(&db, id).unwrap().unwrap();
+    assert_eq!(wf["script"], first);
+    graph.nodes[0].at.x += 1.;
+    store::save(&db, id, 1, &graph).unwrap();
+    fs::write(&file, &next).unwrap();
+    assert!(store::load(&db, id).is_err());
+    let fresh = store::review_file(&db, id, None).unwrap();
+    store::review_file(&db, id, Some((fresh["digest"].as_str().unwrap(), 2))).unwrap();
+    let (wf, kept) = store::load(&db, id).unwrap().unwrap();
+    assert_eq!(wf["revision"], 3);
+    assert_eq!(wf["script"], next);
+    assert_eq!(kept, graph);
+    store::remove(&db, id).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), next);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn project_sources_cannot_follow_a_link_or_escape_a_registered_project() {
+    let home = Home::new();
+    let db = home.open();
+    let project = Home::new();
+    let root = register_project(&db, &project);
+    let dir = project.0.join(".claude/workflows");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(project.0.join("outside.js"), "export const meta = {name:'Test'}\nreturn 1").unwrap();
+    std::os::unix::fs::symlink(project.0.join("outside.js"), dir.join("unsafe.js")).unwrap();
+    for file in ["unsafe.js", "../../outside.js", "..\\..\\outside.js"] {
+        assert!(super::project::review(&db, &root, file, None).is_err());
+    }
+    assert_eq!(super::project::list(&db).unwrap()["files"], serde_json::json!([]));
+}
+
+#[test]
+fn a_branch_switch_revokes_project_approval_even_with_identical_javascript() {
+    if crate::git::blocking_program().is_none() {
+        return;
+    }
+    let home = Home::new();
+    let db = home.open();
+    let project = Home::new();
+    let root = register_project(&db, &project);
+    let dir = project.0.join(".claude/workflows");
+    fs::create_dir_all(&dir).unwrap();
+    assert!(crate::git::blocking_command(&project.0).args(["init", "-q", "-b", "first"]).status().unwrap().success());
+    fs::write(dir.join("task.js"), "export const meta = {name:'Test'}\nreturn 1").unwrap();
+    let preview = super::project::review(&db, &root, "task.js", None).unwrap();
+    let row = super::project::review(&db, &root, "task.js", Some(preview["digest"].as_str().unwrap())).unwrap();
+    let id = row["id"].as_str().unwrap();
+    let original = fs::read(dir.join("task.js")).unwrap();
+    let previous = super::digest_of(&original);
+    db.with_immediate(|tx| {
+        tx.execute("UPDATE workflow_files SET digest=?2 WHERE workflow_id=?1", rusqlite::params![id, previous])?;
+        Ok(())
+    })
+    .unwrap();
+    fs::write(dir.join("task.js"), "export const meta = {name:'Test'}\nreturn 2").unwrap();
+    assert!(store::load(&db, id).is_err());
+    fs::write(dir.join("task.js"), original).unwrap();
+    assert!(store::load(&db, id).unwrap().is_some());
+    assert_ne!(db.with_immediate(|tx| super::approved(tx, id)).unwrap(), Some(previous));
+    assert!(
+        crate::git::blocking_command(&project.0)
+            .args(["symbolic-ref", "HEAD", "refs/heads/other"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(store::load(&db, id).is_err());
+}
+
+#[test]
+fn a_checkout_needs_its_own_review_even_when_both_sources_have_the_same_name() {
+    let home = Home::new();
+    let project = Home::new();
+    let db = home.open();
+    let root = register_project(&db, &project);
+    let script = "export const meta = {name:'Verify'}\nreturn 'first'";
+    for dir in [".codync/workflows", ".claude/workflows"] {
+        fs::create_dir_all(project.0.join(dir)).unwrap();
+        fs::write(project.0.join(dir).join("verify.js"), script).unwrap();
+    }
+    let file = ".codync/workflows/verify.js";
+    let rows = super::project::list(&db).unwrap();
+    assert_eq!(rows["files"].as_array().unwrap().len(), 2);
+    assert_eq!(rows["files"][0]["file"], file);
+    let preview = super::project::review(&db, &root, file, None).unwrap();
+    let digest = preview["digest"].as_str().unwrap();
+    assert!(super::project::review(&db, &root, ".codync/workflows/../verify.js", None).is_err());
+    assert!(super::project::review(&db, &root, "verify.js", Some(digest)).is_err());
+    let approved = super::project::review(&db, &root, file, Some(digest)).unwrap();
+    let id = approved["id"].as_str().unwrap();
+    assert_eq!(store::load(&db, id).unwrap().unwrap().0["script"], script);
+    fs::write(project.0.join(file), "return 2").unwrap();
+    assert!(store::load(&db, id).is_err());
+    assert_eq!(store::list_owned(&db, "dev").unwrap(), Vec::<serde_json::Value>::new());
+}
+
+#[test]
 fn an_unassigned_agent_can_be_saved_and_reopened_but_cannot_run() {
     use crate::workflows::script;
     let home = Home::new();
-    let mut graph = script::tests::canvas("t>a a>o");
+    let mut graph = script::fixtures::canvas("t>a a>o");
     graph.nodes[1].fields.insert("botId".into(), serde_json::json!(""));
     let db = home.open();
     let id = store::create(&db, "Draft", Some(graph.clone()), None, None).unwrap();
@@ -511,7 +647,96 @@ fn an_unassigned_agent_can_be_saved_and_reopened_but_cannot_run() {
     let (saved, restored) = store::load(&home.open(), &id).unwrap().unwrap();
     assert_eq!(restored, graph);
     let source = saved["script"].as_str().unwrap();
-    script::prepare(source, &graph, "", &|_| panic!("empty bot lookup")).unwrap();
-    assert!(script::agent_ids(source).is_err());
-    assert!(script::requests(source).unwrap()[0].check().is_err());
+    script::prepare(crate::workflows::executor::known_harness, source, &graph, "", &|_| panic!("empty bot lookup"))
+        .unwrap();
+    assert!(script::agent_ids(crate::workflows::executor::known_harness, source).is_err());
+    assert!(
+        script::requests(crate::workflows::executor::known_harness, source).unwrap()[0]
+            .check(crate::workflows::executor::known_harness)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_drawable_project_script_keeps_local_triggers_when_saved_and_restored() {
+    let home = Home::new();
+    let project = Home::new();
+    let db = home.open();
+    let root = register_project(&db, &project);
+    let dir = project.0.join(".claude/workflows");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("verify.js");
+    let script = "export const meta = {name:'Verify'}\nawait approval('Continue?')\nreturn ''";
+    assert!(crate::workflows::script::draws(crate::workflows::executor::known_harness, script).unwrap());
+    fs::write(&file, script).unwrap();
+    let preview = super::project::review(&db, &root, "verify.js", None).unwrap();
+    let approved = super::project::review(&db, &root, "verify.js", preview["digest"].as_str()).unwrap();
+    let id = approved["id"].as_str().unwrap();
+    let (_, original) = store::load(&db, id).unwrap().unwrap();
+    let mut changed = original.clone();
+    changed.nodes[0].fields.insert("trigger".into(), serde_json::json!("webhook"));
+    store::save_script(&db, id, 1, Some(script), Some(&changed)).unwrap();
+    assert_eq!(store::load(&db, id).unwrap().unwrap().1, changed);
+    let history = store::versions(&db, id).unwrap();
+    assert!(store::restore_saved(&db, id, 2, &original, &script.replace("Continue?", "Other?"), "script").is_err());
+    assert_eq!(store::versions(&db, id).unwrap(), history);
+    store::restore_saved(&db, id, 2, &original, script, "script").unwrap();
+    let (saved, graph) = store::load(&db, id).unwrap().unwrap();
+    assert_eq!(saved["revision"], 3);
+    assert_eq!(saved["source"], "script");
+    assert_eq!(graph, original);
+    assert_eq!(fs::read_to_string(file).unwrap(), script);
+}
+
+#[test]
+fn project_children_resolve_from_a_noncanonical_starter_folder() {
+    let db_home = Home::new();
+    let db = db_home.open();
+    let project = Home::new();
+    let root = register_project(&db, &project);
+    let dir = project.0.join(".claude/workflows");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("check.js"), "export const meta={name:'Check'}\nreturn args.input").unwrap();
+    let preview = super::project::review(&db, &root, "check.js", None).unwrap();
+    super::project::review(&db, &root, "check.js", preview["digest"].as_str()).unwrap();
+    let mut cfg = crate::chat::calls::context::tests::bot("dev", "Starter", &root);
+    cfg.projects = vec![std::path::Path::new(&root).join(".claude").join("..").to_string_lossy().into_owned()];
+    let src =
+        "export const meta={name:'Parent'}\nreturn await workflow({scriptPath:'.claude/workflows/check.js'},args)";
+    let id = store::create(&db, "Parent", None, Some(src), None).unwrap();
+    let children = crate::workflows::composition::resolve(&db, &id, &cfg, "workflows/parent.js", src).unwrap();
+    assert!(children.contains_key(".claude/workflows/check.js"));
+}
+
+#[test]
+fn a_codync_child_blocks_local_fallback_until_the_checkout_is_reviewed() {
+    let home = Home::new();
+    let db = home.open();
+    let project = Home::new();
+    let root = register_project(&db, &project);
+    let mut cfg = crate::chat::calls::context::tests::bot("dev", "Starter", &root);
+    cfg.projects = vec![root.clone()];
+    let file = ".codync/workflows/check.js";
+    fs::create_dir_all(project.0.join(".codync/workflows")).unwrap();
+    fs::write(project.0.join(file), "export const meta={name:'check'}\nreturn 1").unwrap();
+    store::create(&db, "check", None, Some("export const meta={name:'check'}\nreturn 2"), None).unwrap();
+    let named = "export const meta={name:'Parent'}\nreturn await workflow('check',args)";
+    let parent = store::create(&db, "Parent", None, Some(named), None).unwrap();
+    let resolve = |src| crate::workflows::composition::resolve(&db, &parent, &cfg, "workflows/parent.js", src);
+    assert!(resolve(named).is_err());
+    let preview = super::project::review(&db, &root, file, None).unwrap();
+    let approved = super::project::review(&db, &root, file, preview["digest"].as_str()).unwrap();
+    assert_eq!(serde_json::to_value(resolve(named).unwrap()).unwrap()["check"]["id"], approved["id"]);
+    let explicit =
+        "export const meta={name:'Parent'}\nreturn await workflow({scriptPath:'.codync/workflows/check.js'},args)";
+    assert_eq!(serde_json::to_value(resolve(explicit).unwrap()).unwrap()[file]["id"], approved["id"]);
+}
+
+#[test]
+fn a_project_unavailable_to_both_workflow_sources_appears_only_once() {
+    let home = Home::new();
+    let db = home.open();
+    // Neither directory can be scanned inside the host data folder.
+    let root = register_project(&db, &home);
+    assert_eq!(super::project::list(&db).unwrap()["unavailable"], serde_json::json!([root]));
 }

@@ -1,6 +1,7 @@
-//! One model's own limit on a login: only that model rests (`rest_model.<login>.<model>`, `model_key`), and the login
-//! goes on with its other models: Claude Code's weekly Fable or Opus limit (`codync_agent::models_chain`), or a limit
-//! of a model the chain has another step on the same login for (`agent::bot::fallback`).
+//! One model's own rest on a login: only that model rests (`rest_model.<login>.<model>`, `model_key`), and the login
+//! goes on with its other models: Claude Code's weekly Fable or Opus limit (`codync_agent::models_chain`), a limit of a
+//! model the chain has another step on the same login for (`agent::bot::fallback`), or whatever keeps another
+//! provider's model in OpenCode from answering (its quota, credit, key or outage: `fallback::failed`).
 
 use super::{Rest, save, wait};
 use crate::agent::fallback::Reason;
@@ -9,7 +10,7 @@ use codync_agent::models_chain::Family;
 
 const PREFIX: &str = "rest_model.";
 
-fn key(login: &str, model: &str) -> String {
+pub(super) fn key(login: &str, model: &str) -> String {
     format!("{PREFIX}{login}.{model}")
 }
 
@@ -33,30 +34,39 @@ pub fn record_model(
 ) -> Option<Rest> {
     let key = key(login, model);
     let (wait, failures) = wait(store.kv_get_json(&key), login, reason, now, resets_at)?;
-    let rest = Rest { until: now + wait, reason, failures, since: now, flapped: false };
+    let rest = Rest { until: now + wait, reason, failures, since: now, flapped: false, family: None };
     save(store, &key, &rest);
     Some(rest)
 }
 
-/// Model `model`'s rest on `login` is over: the user asked for it again (Switch back, a pick).
-pub fn clear_model(store: &Store, login: &str, model: &str) {
-    if let Err(error) = store.kv_delete(&key(login, model)) {
+/// Model `model` answered on `login`, or the user asked for it again: its rest and backoff are over. Whether it was
+/// resting.
+pub fn clear_model(store: &Store, login: &str, model: &str) -> bool {
+    let key = key(login, model);
+    if store.kv_get(&key).is_none() {
+        return false;
+    }
+    if let Err(error) = store.kv_delete(&key) {
         tracing::warn!(login, model, error = format!("{error:#}"), "couldn't clear a model's rest");
     }
+    true
 }
 
 /// Ends the rests of models whose provider refused them (`Reason::ProviderAuth`) on the logins `is` picks out: the user
-/// gave the agent a key or signed in there (`fallback::given_keys`). Those logins.
+/// gave the agent a key or signed in there (`fallback::given_keys`). Those logins, each once.
 pub fn clear_refused(store: &Store, is: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut logins = Vec::new();
-    for key in store.kv_prefix(PREFIX) {
-        let Some((login, model)) = key.strip_prefix(PREFIX).and_then(|k| k.split_once('.')) else { continue };
-        if is(login) && store.kv_get_json::<Rest>(&key).is_some_and(|r| r.reason == Reason::ProviderAuth) {
-            clear_model(store, login, model);
-            logins.push(login.to_owned());
-        }
-    }
+    let mut logins = clear_where(store, |login, rest| is(login) && rest.reason == Reason::ProviderAuth);
     logins.dedup();
+    logins
+}
+
+/// Ends the rests of models that `ends` picks out by their login and the rest. The login of each, in order.
+pub(super) fn clear_where(store: &Store, ends: impl Fn(&str, &Rest) -> bool) -> Vec<String> {
+    let mut logins = Vec::new();
+    for (login, model, _) in all(store).into_iter().filter(|(login, _, rest)| ends(login, rest)) {
+        clear_model(store, &login, &model);
+        logins.push(login);
+    }
     logins
 }
 
@@ -76,15 +86,15 @@ pub fn model_rests(store: &Store, login: &str, now: i64) -> Vec<(String, Rest)> 
         .collect()
 }
 
-/// Every model rest kept, over or not, with its login. A login holds no dot (an agent's id, a profile's uuid, a hash);
-/// a model id may (`gpt-5.5`).
-pub(super) fn all(store: &Store) -> Vec<(String, Rest)> {
+/// Every model rest kept, over or not, with its login and model. A login holds no dot (an agent's id, a profile's uuid,
+/// a hash); a model id may (`gpt-5.5`).
+pub(super) fn all(store: &Store) -> Vec<(String, String, Rest)> {
     store
         .kv_prefix(PREFIX)
         .into_iter()
         .filter_map(|k| {
-            let (login, _) = k.strip_prefix(PREFIX)?.split_once('.')?;
-            Some((login.to_owned(), store.kv_get_json(&k)?))
+            let (login, model) = k.strip_prefix(PREFIX)?.split_once('.')?;
+            Some((login.to_owned(), model.to_owned(), store.kv_get_json(&k)?))
         })
         .collect()
 }

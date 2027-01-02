@@ -32,8 +32,7 @@ class LiveCredentialsTest {
         try {
             val store = compose.computerStore()
             compose.waitUntil(30_000) { !store.state.value.loading && store.state.value.actualConnection is LinkState.Ready }
-            compose.runOnUiThread { store.openBot(null) }
-            compose.openExtensions()
+            compose.openMarketplace()
             compose.onNodeWithText("Credentials").performScrollTo().performClick()
             field("github.com").performTextReplacement(site)
             field("name@example.com").performTextReplacement("fixture-user")
@@ -91,8 +90,8 @@ class LiveCredentialsTest {
 
     @Test fun aLoginCardSavesWithoutPuttingThePasswordInChat() {
         val args = InstrumentationRegistry.getArguments()
-        val botId = args.getString("credentialBot")
-        assumeTrue(botId != null && args.getString("liveCredentials") == "true")
+        val botId = args.getString("credentialBot").orEmpty()
+        assumeTrue(botId.isNotEmpty() && args.getString("liveCredentials") == "true")
         val savedRequest = requireNotNull(args.getString("loginRequest"))
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertNull(PushPreferences.activeUser(context))

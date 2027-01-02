@@ -6,8 +6,7 @@ import UniformTypeIdentifiers
 /// The message box under a chat: send, or stop while the bot (or the group) is working
 /// there. A leading `/` lists commands (a group's: its bots' skills), a `/` after a space mid-text the skills, each command
 /// then standing on a capsule where it acts; in a group, typing `@` lists its bots. Under a task's thread (`workThread`) it takes text, its
-/// skills and agent commands (not `/side`, `/new` or `/plan`), and files where the computer takes them: no dictation or call. A new thread's (`start`) takes text only, with
-/// what the thread runs on in its row.
+/// skills and agent commands (not `/side`, `/new` or `/plan`), and files where the computer takes them: no dictation or call. A new thread's (`start`) takes text only.
 struct Composer: View {
     let botId: String
     /// The message the next send quotes, shown above the field until sent or cancelled.
@@ -22,8 +21,10 @@ struct Composer: View {
     var about: ArtifactBox?
     /// Under a task's thread: Stop while it runs, which asks before it stops the thread.
     var stopThread: (() -> Void)?
-    /// A new thread's box: its own draft, what it runs on in the row, and its send.
+    /// A new thread's box: its own draft and its send.
     var start: ComposerStart?
+    /// What stays free under it.
+    var bottom = Space.s16
     @Environment(BotStore.self) private var model
     @Environment(\.workThread) private var thread
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -47,8 +48,8 @@ struct Composer: View {
     @FocusState private var focused: Bool
     @State private var dictation = Dictation()
     @State private var calls = CallGuard()
-    /// A new thread's send while it is on its way, cancelled when the box goes.
-    @State private var starting: Task<Void, Never>?
+    /// A new thread is on its way; also with the box gone, when it is to be found on the Threads tab.
+    @State private var starting = false
     /// Why a Plan item just chosen opens no plan thread here (the bot's `planUnavailable`), shown as a notice.
     @State private var planHeldBack: String?
     @Namespace private var ownGlass
@@ -73,7 +74,7 @@ struct Composer: View {
 
     /// The computer, or what holds messages for it, takes one now.
     private var takesMessages: Bool {
-        if let start { return start.ready && starting == nil && model.connection == .online }
+        if let start { return start.ready && !starting && model.connection == .online }
         // A thread's message has no mailbox to wait in.
         if thread != nil { return !model.isOffline }
         // Offline computers still take text: the relay holds it for them, or with no relay this phone does.
@@ -141,7 +142,7 @@ struct Composer: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s6) {
+        BoxUnderLists {
             if !queued.isEmpty {
                 QueuedMessages(entries: queued)
                     .padding(.horizontal, Space.s16)
@@ -161,7 +162,7 @@ struct Composer: View {
                 CameraCard(attach: { append([$0]) == 1 }, close: { showCamera(false) })
                     .padding(.horizontal, Space.s16)
                     .padding(.top, Space.s6)
-                    .padding(.bottom, Space.s16)
+                    .padding(.bottom, bottom)
                     .transition(.scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
             } else {
                 field.transition(.opacity)
@@ -203,9 +204,11 @@ struct Composer: View {
         .fileImporter(isPresented: $pickingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { add(urls) }
         }
+        .closesBehind($pickingFiles)
             .quietPresentation(shown: pickingPhotos) {
                 $0.photosPicker(isPresented: $pickingPhotos, selection: $photoItems, maxSelectionCount: 10, matching: .images)
             }
+            .closesBehind($pickingPhotos)
             .onChange(of: photoItems) { _, items in
                 guard !items.isEmpty else { return }
                 photoItems = []
@@ -213,7 +216,7 @@ struct Composer: View {
             }
         .padding(.horizontal, Space.s16)
         .padding(.top, Space.s6)
-        .padding(.bottom, Space.s16)
+        .padding(.bottom, bottom)
     }
 
     private var trailing: ComposerButton {
@@ -304,6 +307,9 @@ struct Composer: View {
     /// grows from its end, so its row would jump up with it and slide back down.
     @State private var isBarAlone = false
 
+    /// The keyboard comes with an artifact's box opened by its button, and with a new thread's asked for by name.
+    private var takesKeyboard: Bool { about?.takesKeyboard == true || start?.takesKeyboard == true }
+
     /// Two layers, as on the desktop: the field on top; under it the + for files, what the bot runs on, the mic and
     /// send / stop / call, or while it dictates the dictation bar and send.
     private var box: some View {
@@ -316,11 +322,14 @@ struct Composer: View {
                     .font(.body)
                     .textFieldStyle(.plain)
                     .focused($focused)
+                    // An artifact's page is read once the message about it is written, and a new thread's has nothing to read.
+                    .keepsKeyboard(about == nil && start == nil)
                     .environment(\.layoutDirection, ReadingDirection.of(input.text))
                     // The field's own Paste (edit menu, ⌘V) attaches copied images, as + → Paste does.
                     .pastesImages(pasteTarget)
                     // Each command it names stands on a capsule where it acts (a skill anywhere).
                     .commandCapsules(capsuleCommands, later: true, text: input.text, agentRegistry: model.agentRegistry)
+                    .keepsCaretInView()
                     // A hardware keyboard's Return (⌘↩ too) submits the field and ends editing.
                     .onSubmit(newline)
                     .padding(.horizontal, Space.s10)
@@ -336,7 +345,7 @@ struct Composer: View {
                 } else {
                     controls.transition(.opacity)
                 }
-                if starting != nil {
+                if starting {
                     Spinner().frame(width: buttonSize, height: buttonSize)
                 } else {
                     trailingButton
@@ -368,14 +377,15 @@ struct Composer: View {
             model.setComposerDraft(draft, for: draftKey)
             if let place { capsuleTaken(place, deleted: old.count - new.count > 1 ? .several : .one, rest: new) }
         }
-        .onAppear { if about?.takesKeyboard == true { focused = true } }
+        .onChange(of: takesKeyboard, initial: true) {
+            guard takesKeyboard else { return }
+            focused = true
+            start?.takesKeyboard = false
+        }
         // Another chat in the same view never inherits the reply.
         .onChange(of: botId) { replyingTo = nil }
         .onChange(of: replyingTo?.id) { if replyingTo != nil { focused = true } }
-        .onDisappear {
-            dictation.stop()
-            starting?.cancel()
-        }
+        .onDisappear { dictation.stop() }
         // A queued message brought back here: its quote returns, and the box's outline flashes once.
         .onChange(of: model.lastRecall) { _, recall in
             guard let recall, recall.draftKey == draftKey else { return }
@@ -396,7 +406,6 @@ struct Composer: View {
         if canAttach { addButton }
         Spacer(minLength: 0)
         // A bot's own chat: a group's bots each run on their own; a thread, on its task's agent, fixed.
-        if let start { start.controls }
         if thread == nil, start == nil, let bot, !bot.isGroup { ModelChip(bot: bot) }
         if let bot, let threadTask { ThreadComposerChips(bot: bot, task: threadTask) }
         if thread == nil, start == nil { micButton.layoutPriority(1) }
@@ -426,7 +435,7 @@ struct Composer: View {
                 .frame(width: buttonSize, height: buttonSize)
                 .contentShape(Circle())
         }
-        .buttonStyle(PressScale())
+        .buttonStyle(.borderless)
         .accessibilityLabel(L10n.tr("Collapse"))
         .help(L10n.tr("Collapse"))
     }
@@ -613,21 +622,22 @@ struct Composer: View {
         }
     }
 
-    /// A new thread's send: the box keeps its text until the computer took it.
+    /// A new thread's send: the box keeps its text until the computer took it, which empties the draft.
     private func send(_ start: ComposerStart) {
         let text = draft
-        starting = Task {
-            if await start.send(text), !Task.isCancelled { draft = "" }
-            starting = nil
+        starting = true
+        Task {
+            await start.send(text)
+            starting = false
         }
     }
 }
 
-/// A new thread's box (the desktop's composer with `thread.send`): its draft, whether it can go, what the thread runs
-/// on in the box's row, and the send, true once the computer took it.
+/// A new thread's box (the desktop's composer with `thread.send`): its draft, whether it can go, whether it takes the
+/// keyboard (once), and the send.
 struct ComposerStart {
     var draftKey: String
     var ready: Bool
-    var controls: AnyView
-    var send: (String) async -> Bool
+    @Binding var takesKeyboard: Bool
+    var send: (String) async -> Void
 }

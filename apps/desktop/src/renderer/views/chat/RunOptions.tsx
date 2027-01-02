@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { chatFallback, chatRun, fallbackPhrase, fallbackShort, sameLogin, seatRest, withBackend, type FallbackState, type Login } from '@shared/fallbacks'
 import { fill } from '@shared/fill'
 import { draftOf, type Backend, type Bot, type CompactionThreshold, type ModelPick, type Resting } from '@shared/models'
-import { threadFallback, type ThreadOptions, type WorkTask } from '@shared/work'
+import { sameModel, threadFallback, type ThreadOptions, type WorkTask } from '@shared/work'
 import { isPlan } from '@shared/plans'
 import { AgentIcon } from '../../components/AgentIcon'
 import { DropdownMenu } from '../../components/Controls'
@@ -34,8 +34,8 @@ export function Option({ title, items, leading, label, own = false, disabled = f
 
 /** What a bot's chat runs on, in its message box: what it runs on now (`chatRun`: on a fallback, that step, with the ↪
  * mark and the panel's status row and Switch back), with the installed agents' signed-in logins in the panel's rail
- * (`readySeats`; adding one stays in Settings, a resting one says when it resets), Fast mode where the agent has it,
- * and how it is approved (all the bot's own: on a fallback they show as they are, left to Settings). A pick becomes the bot's own
+ * (`readySeats`; adding one stays in Settings, a resting one says when it resets or why it can't answer), Fast mode
+ * where the agent has it, and how it is approved (all the bot's own: on a fallback they show as they are, left to Settings). A pick becomes the bot's own
  * (`setChatModel`: the host moves the agent it ran on to the front of its fallbacks); a host before it saves the bot's
  * own setup as its settings would, and its message box shows only that. */
 export function BotRunOptions({ bot }: { bot: Bot }) {
@@ -158,12 +158,14 @@ function useThreadFooter(botId: string, task: WorkTask, models: AgentModelsState
 /** An agent's default model, with no settings. */
 const DEFAULT_MODEL: ModelPick = { id: null, options: {} }
 
-/** What a resting seat says on hover, in the app's language: "Resets 3:00 PM", with a model's name when only it rests. */
+/** What a resting seat says on hover, in the app's language: "Resets 3:00 PM" or "Signed out", with a model's name when
+ *  only it rests. */
 function restNote(resting: Resting[], login: Login, now: number, tr: (text: string) => string): string | null {
   const rest = seatRest(resting, login, now)
   if (!rest) return null
   const text = fill(tr(rest.key), rest.values)
-  return rest.model ? `${rest.model} · ${text}` : text
+  const model = rest.model === 'default' ? tr('Default') : rest.model
+  return model ? `${model} · ${text}` : text
 }
 
 /** The panel's status row on a fallback: the head as the rail draws a seat (its agent's icon, its login profile's
@@ -192,4 +194,4 @@ const ownStatus = (line: string, actions: PickerStatus['actions']): PickerStatus
 interface ThreadPick { login: Login; model: ModelPick }
 
 const samePick = (a: ThreadPick, b: ThreadPick) =>
-  sameLogin(a.login, b.login) && a.model.id === b.model.id && JSON.stringify(a.model.options) === JSON.stringify(b.model.options)
+  sameLogin(a.login, b.login) && sameModel(a.model, b.model)

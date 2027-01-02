@@ -1,5 +1,7 @@
 //! The lock around a sweep and a person's action, and the methods the API calls.
 
+mod drafts;
+
 use super::graph::Problem;
 use super::model::{Graph, StepStatus, default_graph};
 use super::outline::{self, EditMode};
@@ -84,15 +86,7 @@ impl Workflows {
             graph.set_triggers(triggers.nodes);
         }
         let created = store::create(&hub.store, title, Some(graph), script, owner);
-        {
-            let outcome = match &created {
-                Ok(_) => "saved",
-                Err(error) if error.is::<std::io::Error>() => "io",
-                Err(_) => "refused",
-            };
-            let props = serde_json::Map::from_iter([("outcome".to_owned(), outcome.into())]);
-            crate::analytics::capture(hub, crate::analytics::Event::WorkflowFileCreated, props);
-        }
+        count_created(hub, &created);
         if script.is_some() {
             count_script(hub, created.as_ref().map(|_| "created"));
         }
@@ -177,6 +171,25 @@ impl Workflows {
         Ok(answer)
     }
 
+    pub fn project_file(&self, hub: &Hub, root: &str, file: &str, digest: Option<&str>) -> Result<Value> {
+        let _gate = self.gate.locked();
+        let result = super::definitions::project::review(&hub.store, root, file, digest);
+        let outcome = match &result {
+            Ok(_) if digest.is_some() => "approved",
+            Ok(_) => "preview",
+            Err(e) if e.is::<std::io::Error>() => "io",
+            Err(_) => "refused",
+        };
+        let props = serde_json::Map::from_iter([("outcome".to_owned(), outcome.into())]);
+        crate::analytics::capture(hub, crate::analytics::Event::WorkflowProjectReviewed, props);
+        let answer = result?;
+        if let Some(id) = answer["id"].as_str() {
+            self.changed();
+            emit(hub, "graph", id, &json!({}));
+        }
+        Ok(answer)
+    }
+
     pub fn review_file(&self, hub: &Hub, id: &str, approval: Option<(&str, i64)>) -> Result<Value> {
         let _gate = self.gate.locked();
         let answer = store::review_file(&hub.store, id, approval)?;
@@ -210,6 +223,7 @@ impl Workflows {
         }
         // A canvas step can run without a run. Keep its reservation if deletion rolls back.
         let agents = running_agents(hub, None, id)?;
+        super::results::before_removal(hub, id)?;
         store::remove(&hub.store, id)?;
         stop_agents(hub, agents);
         self.changed();
@@ -248,9 +262,16 @@ impl Workflows {
         let mut workflows = store::list(&hub.store)?;
         workflows.retain(|row| !row.is_null());
         hub.store.with_immediate(|tx| {
+            let mut triggers = tx.prepare(
+                "SELECT DISTINCT kind FROM workflow_triggers WHERE workflow_id=?1
+                 ORDER BY CASE kind WHEN 'schedule' THEN 0 WHEN 'webhook' THEN 1 ELSE 2 END",
+            )?;
             for row in &mut workflows {
                 let id = row["id"].as_str().context("missing workflow id")?;
+                let kinds =
+                    triggers.query_map([id], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 row["location"] = super::definitions::location::describe(tx, id)?;
+                row["triggerKinds"] = json!(kinds);
             }
             Ok(())
         })?;
@@ -312,8 +333,20 @@ impl Workflows {
             bail!("This step was deleted");
         }
         let lane = agent::transcript(step);
-        let entries = hub.store.history(&lane.chat, before.unwrap_or(i64::MAX), 50)?;
-        Ok(json!({"entries":entries}))
+        let mut entries = hub.store.history(&lane.chat, before.unwrap_or(i64::MAX), 51)?;
+        let more = entries.len() > 50;
+        if more {
+            entries.remove(0);
+        }
+        let before = entries.first().filter(|_| more).map(|e| e.seq);
+        let lines: Vec<_> = entries
+            .iter()
+            .filter_map(|entry| {
+                let data = &entry.data;
+                ["text", "title", "name"].iter().find_map(|key| data[*key].as_str().filter(|s| !s.trim().is_empty()))
+            })
+            .collect();
+        Ok(json!({"entries":entries,"text":lines.join("\n\n"),"before":before}))
     }
 
     pub fn step(&self, hub: &Hub, step_id: &str) -> Result<Value> {
@@ -578,6 +611,16 @@ fn emit_run(hub: &Hub, workflow: &str, run_id: &str) {
     hub.emit_workflow(json!({"type": "workflow", "change": "run", "workflowId": workflow, "runId": run_id}));
 }
 
+fn count_created(hub: &Hub, created: &Result<String>) {
+    let outcome = match created {
+        Ok(_) => "saved",
+        Err(error) if error.is::<std::io::Error>() => "io",
+        Err(_) => "refused",
+    };
+    let props = serde_json::Map::from_iter([("outcome".to_owned(), outcome.into())]);
+    crate::analytics::capture(hub, crate::analytics::Event::WorkflowFileCreated, props);
+}
+
 fn summary(hub: &Hub, id: &str) -> Result<Value> {
     hub.store.with_immediate(|tx| {
         let mut row = store::metadata(tx, id)?.context("This workflow was deleted")?;
@@ -613,7 +656,8 @@ fn detail(hub: &Hub, id: &str, reveal: bool) -> Result<Value> {
     let mode = outline::edit_mode(&graph, summary["source"].as_str().unwrap_or("graph"));
     if mode != EditMode::Script {
         let [title, stored] = ["title", "script"].map(|key| summary[key].as_str().unwrap_or(""));
-        summary["script"] = json!(super::script::current(title, &graph, stored));
+        summary["script"] =
+            json!(super::script::current(crate::workflows::executor::known_harness, title, &graph, stored));
     }
     summary["location"] = hub.store.with_immediate(|tx| super::definitions::location::describe(tx, id))?;
     summary["graph"] = serde_json::to_value(&graph)?;
@@ -623,7 +667,25 @@ fn detail(hub: &Hub, id: &str, reveal: bool) -> Result<Value> {
         EditMode::Script => "script",
         EditMode::ReadOnly => "readOnly",
     });
-    summary["phases"] = json!(super::script::phases_of(summary["script"].as_str().unwrap_or("")));
+    let (phases, preview) = super::script::presentation(
+        crate::workflows::executor::known_harness,
+        summary["script"].as_str().unwrap_or(""),
+    );
+    summary["phases"] = json!(phases);
+    if mode == EditMode::Script {
+        if !preview.is_empty() {
+            summary["preview"] = serde_json::to_value(super::script::preview_layout(&graph, &preview))?;
+        }
+        let outcome = if preview.is_empty() {
+            "invalid"
+        } else if preview.iter().any(|row| row["kind"] == "runtime") {
+            "partial"
+        } else {
+            "shown"
+        };
+        let props = serde_json::Map::from_iter([("outcome".to_owned(), outcome.into())]);
+        crate::analytics::capture(hub, crate::analytics::Event::WorkflowScriptPreview, props);
+    }
     let public = crate::remote::cloud::codync_url(hub)
         .ok()
         .map(|base| format!("{}/v1/hooks/{}", base.trim_end_matches('/'), hub.identity.computer_id()));
@@ -636,9 +698,8 @@ fn detail(hub: &Hub, id: &str, reveal: bool) -> Result<Value> {
 pub fn restore(workflows: &Workflows, hub: &Hub, id: &str, version: &str) -> Result<Value> {
     let _gate = workflows.gate.locked();
     let saved = store::version_snapshot(&hub.store, id, version)?;
-    let Some((summary, current)) = store::load(&hub.store, id)? else { bail!("This workflow was deleted") };
+    let Some((summary, _)) = store::load(&hub.store, id)? else { bail!("This workflow was deleted") };
     let revision = summary["revision"].as_i64().unwrap_or(0);
-    store::record_version(&hub.store, id, revision, super::model::VersionKind::Restore, &current)?;
     match store::restore_saved(&hub.store, id, revision, &saved.graph, &saved.script, &saved.source) {
         Ok(Saved::Ok { .. }) => {
             workflows.changed();
@@ -686,7 +747,7 @@ pub fn clear_bot(hub: &Hub, bot: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::script::tests::{body, canvas};
+    use super::super::script::fixtures::{body, canvas};
     use super::*;
     use std::collections::BTreeSet;
 
@@ -726,7 +787,7 @@ mod tests {
     #[test]
     fn a_canvas_stored_with_a_script_that_said_less_keeps_everything_through_a_script_save() {
         crate::analytics::tests::queued(|hub| {
-            let bot = json!({"id": "a", "name": "A", "backend": "claude", "cwd": "/tmp"});
+            let bot = json!({"id": "a", "name": "A", "backend": "claude", "cwd": "/nowhere"});
             hub.store.save_bot(&serde_json::from_value(bot).unwrap()).unwrap();
             // Each canvas with the statements 2.64 wrote for it.
             for (written, stored) in [

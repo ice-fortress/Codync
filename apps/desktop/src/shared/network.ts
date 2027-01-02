@@ -11,8 +11,10 @@ export interface NetworkComputer {
   /** This computer. */
   me: boolean
   online: boolean
-  /** The bots it offers, by address name and display name. */
-  agents: { id: string; name: string }[]
+  /** One of the user's own, as this computer checks it for a group both take part in; absent on hosts before groups across computers. */
+  own?: boolean
+  /** The bots it offers, by address name and display name; `bot` is the id of one of this computer's own bots, absent on hosts before 2.68.0. */
+  agents: { id: string; name: string; kind?: string; bot?: string }[]
   /** What this computer may do to it; the host decides. */
   canRemove: boolean
   canPromote: boolean
@@ -25,6 +27,9 @@ export interface NetworkRule {
   toAgent: string
   /** What the sender may have a bot here do, the most trusted first; `auto` and `ask` are ceilings on how the bot works for it. */
   access: 'allow' | 'auto' | 'ask' | 'deny'
+  /** The part of it that names nobody now, as the host finds it: with its computer or its bot here gone it has no effect;
+   *  a bot its computer doesn't offer may still write. Absent while every part names someone, and on hosts before 2.68.0. */
+  missing?: 'fromComputer' | 'fromAgent' | 'toAgent' | (string & {})
 }
 
 /** One network this computer is in. */

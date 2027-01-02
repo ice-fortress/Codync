@@ -61,7 +61,7 @@ enum Ended {
 /// The prompt whose turn runs.
 struct Prompted {
     ended: oneshot::Sender<Ended>,
-    /// Closes once the prompt has its answer, which is after Codex said what its turn left running.
+    /// Closes once the client has the prompt's answer, which is after what its turn left running.
     answered: oneshot::Receiver<()>,
 }
 
@@ -92,6 +92,8 @@ pub struct Session {
     /// The running turn, when Codex began it by itself.
     own: Mutex<Option<own_turn::OwnTurn>>,
     tells_own: bool,
+    /// Codex goes on towards a goal of the thread's by itself, as it said last.
+    goal: AtomicBool,
     waiting: Mutex<Option<Prompted>>,
     /// The last prompt whose turn ended, until it has its answer (`Prompted::answered`).
     answering: Mutex<Option<oneshot::Receiver<()>>>,
@@ -182,6 +184,7 @@ impl Session {
             turn: Mutex::default(),
             own: Mutex::default(),
             tells_own: tells.own_turns,
+            goal: AtomicBool::new(false),
             waiting: Mutex::default(),
             answering: Mutex::default(),
             cancelled: AtomicBool::new(false),
@@ -273,7 +276,13 @@ impl Session {
     }
 
     /// Runs one turn on `prompt` and answers as `session/prompt` does; `/compact` compacts the thread instead.
-    pub async fn prompt(&self, prompt: &Value, schema: &Value) -> Result<Value, RpcError> {
+    /// `answered` closes once that answer has gone to the client.
+    pub async fn prompt(
+        &self,
+        prompt: &Value,
+        schema: &Value,
+        answered: oneshot::Receiver<()>,
+    ) -> Result<Value, RpcError> {
         if self.ended.load(Ordering::Acquire) {
             return Err(RpcError::new(INTERNAL_ERROR, "The Codex session has ended."));
         }
@@ -281,8 +290,6 @@ impl Session {
             return Ok(json!({"stopReason": "cancelled"}));
         }
         let (ended, rx) = oneshot::channel();
-        // Held until this returns, however it does.
-        let (_answering, answered) = oneshot::channel();
         self.cancelled.store(false, Ordering::Release);
         *self.waiting.lock().await = Some(Prompted { ended, answered });
         let before = self.totals.lock().await.clone();
@@ -379,11 +386,15 @@ impl Session {
 
     /// Stops the running turn, which then answers `cancelled`; a turn still starting stops once Codex says it started
     /// (`turn/started`: before it Codex answers `turn/interrupt` "no active turn"), and with none running the prompt it
-    /// crossed with answers `cancelled`. A turn Codex began by itself stops as one of the client's does.
-    pub async fn cancel(&self) {
-        let own = self.stop_own_turn().await;
+    /// crossed with answers `cancelled`. A turn Codex began by itself stops as one of the client's does. One the client
+    /// names (`named`) may be over by now, and no prompt is meant then.
+    pub async fn cancel(&self, named: Option<&str>) {
+        let own = self.stop_own_turn(named).await;
         if let Some(turn) = &own {
             self.interrupt(turn).await;
+        }
+        if named.is_some() {
+            return;
         }
         if self.waiting.lock().await.is_none() {
             if own.is_none() {
@@ -563,6 +574,7 @@ impl Session {
                     tokio::spawn(async move { session.relist_skills().await });
                 }
                 Incoming::Notification { method, params } => {
+                    self.hear_of_goal(&method, &params);
                     if let Some(turn) = self.started(&method, &params).await {
                         // A cancel that came while the turn was starting stops it now.
                         let session = self.clone();
@@ -573,7 +585,7 @@ impl Session {
                 Incoming::Request(request) => {
                     tokio::spawn(self.clone().asked(request));
                 }
-                Incoming::Update(_) => {}
+                Incoming::Update(_) | Incoming::OwnTurn { .. } => {}
                 Incoming::Closed { stderr_tail } => {
                     self.ended.store(true, Ordering::Release);
                     self.own_turn_lost().await;

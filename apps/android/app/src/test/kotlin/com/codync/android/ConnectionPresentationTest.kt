@@ -67,6 +67,24 @@ class ConnectionPresentationTest {
         assertEquals("Needs update", connectionDescription(online))
     }
 
+    @Test fun onlyAComputerThatAnswersIsWithinReach() {
+        fun why(state: AppState) = state.outOfReach { "Yesterday" }
+        val online = state(LinkState.Ready(HostRoute.Direct))
+        assertNull(why(online))
+        assertEquals("Offline", why(state(LinkState.ComputerOffline(null))))
+        assertEquals("Connecting…", why(state(LinkState.Connecting)))
+        assertEquals("Needs update", why(online.copy(hello = buildJsonObject { put("version", "2.0.0"); put("minApp", "2.0.0") })))
+    }
+
+    @Test fun theBotListLeavesOutOnlyThatAComputerIsOnline() {
+        fun said(state: AppState) = state.statusUnlessOnline { "Yesterday" }
+        val ready = state(LinkState.Ready(HostRoute.Relay))
+        assertNull(said(ready))
+        assertEquals("Connecting…", said(state(LinkState.Connecting)))
+        assertEquals("Offline · seen Yesterday", said(state(LinkState.ComputerOffline(5))))
+        assertEquals("Needs update", said(ready.copy(hello = buildJsonObject { put("version", "2.0.0"); put("minApp", "2.0.0") })))
+    }
+
     @Test fun aCloudComputerSleepsUpdatesItselfOrFails() {
         fun cloudState(link: LinkState, machine: String) = state(link).copy(cloudHosting = CloudPlacement("boat", "Boat", "EU", machine))
         val asleep = cloudState(LinkState.ComputerOffline(null), "stopped")

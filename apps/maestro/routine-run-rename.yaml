@@ -15,27 +15,14 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: routine-run-rename.js
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-- tapOn: "Threads(, .*)?"
+- runFlow: subflows/start-app.yaml
+- runFlow: subflows/show-threads.yaml
 # Under its routine's name a run's row says only when it ran; found by Search, it says its own.
-- tapOn: "Search"
-- inputText: ${output.run.tag}
-- extendedWaitUntil:
-    visible: ".*${output.run.title}.*"
-    timeout: 20000
+- runFlow:
+    file: subflows/find-thread.yaml
+    env:
+      TEXT: "${output.run.tag}"
+      TITLE: "${output.run.title}"
 - longPressOn: ".*${output.run.title}.*"
 - extendedWaitUntil:
     visible: "Rename"
@@ -82,7 +69,8 @@ onFlowComplete:
 - extendedWaitUntil:
     visible: "${output.run.renamed}"
     timeout: 10000
-- runFlow: subflows/thread-back.yaml
-- extendedWaitUntil:
-    visible: ".*${output.run.renamed}.*"
-    timeout: 10000
+- runFlow:
+    file: subflows/find-thread.yaml
+    env:
+      TEXT: "${output.run.tag}"
+      TITLE: "${output.run.renamed}"

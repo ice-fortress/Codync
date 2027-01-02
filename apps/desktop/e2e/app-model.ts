@@ -1,5 +1,8 @@
 import { expect, type Page } from '@playwright/test'
+import type { AgentSetup } from '../src/shared/agent-setups.ts'
+import type { UpdateState } from '../src/shared/ipc.ts'
 import type { Backend, Hello } from '../src/shared/models.ts'
+import type { Network, NetworkComputer, NetworkView } from '../src/shared/network.ts'
 import { api, d1, hostAuth, sandbox } from './sandbox.ts'
 
 // The app model, reached through React's fiber tree: what a spec reads or changes beyond what the bridge offers.
@@ -7,7 +10,7 @@ import { api, d1, hostAuth, sandbox } from './sandbox.ts'
 type Store = { computer: { id: string }; hostName: string; rev: number; bots: Map<string, { id: string; name: string; lead?: boolean; createdAt: number }> }
 type App = {
   computers: { id: string }[]; stores: Map<string, Store>; local: Store | null; changed(): void
-  cloud: { keepInOtherAccount(store: Store): void; reconsiderMove(): void }
+  cloud: { keepInOtherAccount(store: Store): void; reconsiderMove(): void; changed(): void }
 }
 export const other = 'e2e-other-computer'
 
@@ -116,6 +119,74 @@ export async function showOlderHost(page: Page, keys: (keyof Hello)[]) {
     host.hello = { ...host.hello, ...Object.fromEntries(keys.map((key) => [key, undefined])) }
     host.changed()
   }, keys)
+}
+
+/** Until the window loads again, tells it `update` about Codync's own updates, which a sandbox (a development build) has
+ * none of. A page can't change what the main process says, so whatever shows it (`useUpdates`) is given this instead. */
+export async function showUpdate(page: Page, update: Partial<UpdateState>) {
+  await exposeConnectedApp(page)
+  // Until the two that are always in the window, the rail's badge and the dialogs (`MainPrompts`), have read what the main
+  // process says: that can take a moment longer than the rail, and would replace this.
+  await expect(() => page.evaluate((update) => {
+    type Hook = { memoizedState: unknown; queue: { dispatch(state: object): void } | null; next: Hook | null }
+    type Fiber = { memoizedState: Hook | null; child: Fiber | null; sibling: Fiber | null }
+    const root = document.querySelector('#root') as unknown as Record<string, { stateNode: { current: Fiber } }>
+    const fibers: (Fiber | null | undefined)[] = [Object.entries(root).find(([key]) => key.startsWith('__reactContainer'))?.[1].stateNode.current]
+    const readers: (() => void)[] = []
+    while (fibers.length) {
+      const fiber = fibers.pop()
+      if (!fiber) continue
+      for (let hook = fiber.memoizedState; hook; hook = hook.next) {
+        const { memoizedState: state, queue } = hook
+        if (state && typeof state === 'object' && 'availableVersion' in state) readers.push(() => queue?.dispatch({ ...state, ...update }))
+      }
+      fibers.push(fiber.child, fiber.sibling)
+    }
+    if (readers.length < 2) throw new Error("The rail's badge and the window's dialogs have not both read the update state.")
+    for (const tell of readers) tell()
+  }, update)).toPass({ timeout: 10_000 })
+}
+
+/** Until the window loads again, puts this computer in a network with another one of the user's, `laptop` (a sandbox is in
+ * none), and holds back which bots from there a group here can take in: `tell` answers all who asked, and who asks later,
+ * with `bots` (the host's `groupBots`). */
+export async function holdGroupBots(page: Page) {
+  await exposeConnectedApp(page)
+  await page.evaluate(() => {
+    type Client = { call(method: string, ...rest: unknown[]): Promise<unknown> }
+    type Host = { client: Client; network: NetworkView | null; setNetwork(view: NetworkView): void }
+    const host = (window as unknown as { e2eApp(): App | undefined }).e2eApp()!.local as unknown as Host
+    const { client } = host
+    const call = client.call.bind(client)
+    const told = new Promise((tell) => Object.assign(window, { e2eTellGroupBots: tell }))
+    client.call = (method, ...rest) => (method === 'groupBots' ? told : call(method, ...rest))
+    const computer = (name: string, fields: Partial<NetworkComputer>): NetworkComputer =>
+      ({ name, role: 'member', me: false, online: true, canRemove: false, canPromote: false, agents: [], ...fields })
+    const laptop = computer('laptop', { own: true, agents: [{ id: 'far-1', name: 'Far 1', kind: 'codync' }] })
+    const home: Network = {
+      id: 'e2e', key: 'e2e', name: 'home', computer: 'here', role: 'member', canInvite: false, canRecover: false, connector: 'public',
+      computers: [computer('here', { me: true }), laptop], rules: [],
+    }
+    host.setNetwork({ assistants: false, assistantsAvailable: false, ...host.network, joined: true, networks: [home] })
+  })
+  return { tell: (bots: object[]) => page.evaluate((bots) => (window as unknown as { e2eTellGroupBots(answer: object): void }).e2eTellGroupBots({ bots }), bots) }
+}
+
+/** Until the window loads again, shows what a sandbox has none of at the rail: a release to update to at its foot (`update`),
+ * the notice that this computer is in another account (`notice`), and an install that failed (`failedInstall`). */
+export async function showOnRail(page: Page, { update = false, notice = false, failedInstall = false }: { update?: boolean; notice?: boolean; failedInstall?: boolean }) {
+  await exposeConnectedApp(page)
+  await page.evaluate(({ notice, failedInstall }) => {
+    const app = (window as unknown as { e2eApp(): App | undefined }).e2eApp()
+    const local = app?.local as unknown as { setupNotices: AgentSetup[]; changed(): void } | null | undefined
+    if (!app || !local) throw new Error('No app model with a local computer.')
+    if (notice) Object.defineProperty(app.cloud, 'mismatch', { configurable: true, value: { email: null } })
+    else delete (app.cloud as { mismatch?: unknown }).mismatch
+    app.cloud.changed()
+    local.setupNotices = failedInstall ? [{ backend: 'devin', step: 'install', term: 'e2e-failed', command: 'install', state: 'failed', code: 1, elapsed: 0 }] : []
+    local.changed()
+  }, { notice, failedInstall })
+  await showUpdate(page, { supported: update, availableVersion: update ? '99.0.0' : null })
 }
 
 /** Adds or removes a stand-in second computer: this one under another id and name (one real computer is all a sandbox has). */

@@ -235,7 +235,8 @@ impl Store {
     /// transaction, each stamped with the next rev and marked `removed` (what every client already hides, and no
     /// bot, model or list reads) and `rewound`. The entries as updated, oldest first. Of those, entries of a turn before
     /// `from_turn` stay: a message queued while the turn before ran is stored before that turn's later steps and
-    /// reply. The host's own messages of turn 0 (a sign-in's go-on, `market::requests`) and their replies go.
+    /// reply. The host's own messages of turn 0 (a sign-in's go-on, `market::requests`) and their replies go. What was
+    /// kept whole of a step taken back (`step_texts`) is deleted.
     pub fn rewind_entries(&self, bot_id: &str, from_seq: i64, from_turn: i64) -> Result<Vec<Entry>> {
         let mut c = self.db.locked();
         let tx = c.transaction()?;
@@ -254,7 +255,9 @@ impl Store {
                    data = json_set(data, '$.removed', json('true'), '$.rewound', json('true')) WHERE id = ?1",
                 params![id, rev, now_ms()],
             )?;
-            updated.push(tx.query_row(&format!("SELECT {ENTRY_COLS} FROM entries WHERE id = ?1"), [&id], row_entry)?);
+            let entry = tx.query_row(&format!("SELECT {ENTRY_COLS} FROM entries WHERE id = ?1"), [&id], row_entry)?;
+            tx.execute("DELETE FROM step_texts WHERE entry = ?1", [entry.seq])?;
+            updated.push(entry);
         }
         tx.commit()?;
         Ok(updated)
@@ -482,12 +485,14 @@ impl Store {
         Ok(st.query_map(params![bot_id, from, to, last], row_entry)?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// When `bot_id`'s chat last gained or changed an entry, however far back the changed one is. None: it has none.
+    /// When `bot_id`'s chat last gained or changed an entry, however far back the changed one is, but for what was
+    /// written to it. None: it has none.
     pub fn last_change(&self, bot_id: &str) -> Result<Option<i64>> {
-        Ok(self
-            .db
-            .locked()
-            .query_row("SELECT MAX(updated_at) FROM entries WHERE bot_id = ?1", [bot_id], |r| r.get(0))?)
+        Ok(self.db.locked().query_row(
+            "SELECT MAX(updated_at) FROM entries WHERE bot_id = ?1 AND kind <> 'user'",
+            [bot_id],
+            |r| r.get(0),
+        )?)
     }
 
     /// The chat's last `limit` messages with text, the user's and the bot's (narration too), oldest first: what a
@@ -517,14 +522,15 @@ impl Store {
     }
 
     /// The user's own messages in `bot_id`'s chat that still wait for their turn (not what the host wrote there, but
-    /// what a thread's chat passed on to it, `relay`, or its conflict notice, `overlap`), oldest first.
+    /// what a thread's chat passed on to it, `relay`, its conflict notice, `overlap`, or Codync's own sentence it goes on
+    /// with once what it asked for is set up, `ours`), oldest first.
     pub fn queued_messages(&self, bot_id: &str) -> Result<Vec<Entry>> {
         let c = self.db.locked();
         let mut st = c.prepare(&format!(
             "SELECT {ENTRY_COLS} FROM entries WHERE bot_id = ?1 AND kind = 'user'
                AND json_extract(data, '$.status') = 'queued'
                AND (COALESCE(json_extract(data, '$.from'), '') != 'host' OR json_extract(data, '$.relay') = 1
-                    OR json_extract(data, '$.overlap') = 1)
+                    OR json_extract(data, '$.overlap') = 1 OR json_extract(data, '$.ours') = 1)
              ORDER BY seq"
         ))?;
         Ok(st.query_map([bot_id], row_entry)?.collect::<rusqlite::Result<_>>()?)
@@ -550,15 +556,12 @@ impl Store {
         )
     }
 
-    /// Bot `bot`'s pending agent sign-in cards, whatever agent each waits on, in any chat (a room's included), but
-    /// not its background threads' (marked as the thread's task) nor one a rewind took. Read as each turn ends.
-    pub fn pending_sign_ins_of(&self, bot: &str) -> Result<Vec<Entry>> {
+    /// Every pending agent sign-in card, in any chat, but one a rewind took. Read as each turn ends.
+    pub fn every_pending_sign_in(&self) -> Result<Vec<Entry>> {
         self.waiting_where(
             "json_extract(data, '$.connectionRequest.kind') = 'agent'
-               AND json_extract(data, '$.connectionRequest.status') = 'pending'
-               AND json_extract(data, '$.connectionRequest.botId') = ?1
-               AND json_extract(data, '$.thread.id') IS NULL",
-            [bot],
+               AND json_extract(data, '$.connectionRequest.status') = 'pending'",
+            [],
         )
     }
 
@@ -699,6 +702,14 @@ impl Store {
     pub fn count_messages(&self, lane: &Lane, after_seq: i64, before_seq: i64) -> Result<i64> {
         let sql = format!("SELECT COUNT(*) FROM entries WHERE bot_id = ?1 AND seq > ?2 AND seq < ?3 AND {MESSAGE}");
         Ok(self.db.locked().query_row(&sql, params![lane.chat, after_seq, before_seq], |r| r.get(0))?)
+    }
+
+    /// A parked session cannot rely on a message that changed while it was away.
+    /// Check withdrawn rows too, without returning their contents.
+    pub fn revised_before(&self, chat: &str, through: i64, rev: i64) -> Result<bool> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM entries WHERE bot_id = ?1 AND seq <= ?2
+                   AND rev > ?3 AND kind IN ('user', 'agent'))";
+        Ok(self.db.locked().query_row(sql, params![chat, through, rev], |row| row.get(0))?)
     }
 
     /// The newest `limit` tool calls of the work done in `lane` after `after_seq`, newest first: what a handoff's

@@ -34,3 +34,13 @@ refresh their tools. A resumable agent takes the setting when it reopens before 
 whose agent can't resume starts a new session after its current turn. An already open task thread can
 keep its old agent setting until the session opens again. Later remote POSTs look up the saved timeout,
 which can take effect in the same turn. Already issued calls keep their budgets.
+
+## Native Codex
+
+For an enabled, installed connector with a tool timeout,
+the host adds `dev.codync/toolTimeoutSec` to that server's ACP `_meta` after it recognizes the native
+Codex handshake. The adapter starts from `CODEX_CONFIG` and inserts its server overrides, translating
+that value to `tool_timeout_sec` in `config["mcp_servers.<effective-name>"]`. If an installed connector
+is renamed because its name matches a server in Codex's own configuration, the override uses the new
+name. New, resumed, loaded and forked sessions use the same conversion. Built-in and project servers,
+unconfigured connectors, and sessions on other adapters omit this private metadata.

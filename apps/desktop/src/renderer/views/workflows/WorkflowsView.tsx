@@ -1,4 +1,5 @@
-import { TextArea, TextInput } from '../../components/Primitives'
+import { WorkflowScriptEditor, type ScriptDraft } from './WorkflowScriptEditor'
+import { TextInput } from '../../components/Primitives'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Screen } from '@shared/analytics'
@@ -13,18 +14,22 @@ import { WindowBarSlots } from '../WindowBar'
 import { useTr } from '../../lib/use-language'
 import { useScreenViewed } from '../../store/analytics'
 import { useStore } from '../../store/context'
+import { WorkflowCalls } from './WorkflowCalls'
+import { StepDuration } from './StepActivity'
 import { moveWorkflowFile, createWorkflow, deleteWorkflow, fetchWorkflow, fetchWorkflowRun, renameWorkflow, restoreWorkflowVersion, retryWorkflowStep, runWorkflowStep, saveWorkflowGraph, saveWorkflowScript, setWorkflowEnabled, startWorkflowRun, stopWorkflowRun, stopWorkflowStep, decideWorkflowStep, workflowRuns, workflowVersion, workflowVersions } from './api'
 import { UndoStack } from './history'
 import { isWorkflowPinned, pinWorkflow } from './pins'
 import { GraphSaver, type FlushResult } from './save'
 import { WorkflowCanvas } from './WorkflowCanvas'
+import { reviewBots, WorkflowReview } from './WorkflowReview'
 import { WorkflowLocation } from './WorkflowLocation'
 import { WorkflowHud } from './WorkflowHud'
 import { WorkflowChat } from './WorkflowChat'
 import { ChatSidePanel, useSidePanelWidth } from '../chat/ChatSidePanel'
 import type { BotRef } from '../../lib/bot-ref'
 import type { RosterItem } from '../../store/app-model'
-import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, runStatusLabel, stepTitle, type Graph, type RunDetail, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
+import { replaceNode } from './edit'
+import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, runStatusLabel, stepTitle, type Graph, type Node as WorkflowNode, type RunDetail, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
 import './workflows.css'
 
 /** What the canvas keeps beside the chat. */
@@ -55,6 +60,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     focus && 'id' in focus ? focus.id : store.workflows.some((w) => w.id === lastShown) ? lastShown : null)
   const [undoable, setUndoable] = useState({ undo: false, redo: false })
   const [graph, setGraph] = useState<Graph>(emptyGraph())
+  const [reload, setReload] = useState(0)
   const [ready, setReady] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [runs, setRuns] = useState<RunSummary[]>([])
@@ -69,9 +75,11 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [scriptOpen, setScriptOpen] = useState(false)
+  const [review, setReview] = useState<WorkflowDetail | null>(null)
+  const [savingScript, setSavingScript] = useState(false)
+  const [draft, setDraft] = useState<ScriptDraft | null>(null)
+  const [pathDetail, setPathDetail] = useState<WorkflowDetail | null>(null)
   const [scriptText, setScriptText] = useState('')
-  const scriptDirty = useRef(false)
   const [source, setSource] = useState<'graph' | 'script'>('graph')
   const [now, setNow] = useState(() => Date.now())
   const [chrome, setChrome] = useState(true)
@@ -96,11 +104,13 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const chatting = chatOpen && !!selected && store.buildsWorkflowsInThreads
 
   const summary = store.workflows.find((item) => item.id === selected) ?? null
+  const native = selected?.startsWith('claude:')
   const historical = viewed !== null && versionGraph === null
   const shown = versionGraph ?? (viewed && historical ? viewed.graph : graph)
+  const paths = !historical && !versionGraph && pathDetail?.id === selected && pathDetail?.revision === summary?.revision ? pathDetail?.preview : undefined
   const steps = [...(historical ? viewed.steps : liveRun?.steps ?? []), ...solo]
   const live = !!liveRun && (liveRun.status === 'running' || liveRun.status === 'approval' || liveRun.status === 'stopping')
-  const screen: Screen = !selected ? 'workflows' : versionGraph || historical ? 'workflowRun' : 'workflowEditor'
+  const screen: Screen = !selected ? 'workflows' : native || versionGraph || historical ? 'workflowRun' : 'workflowEditor'
   useScreenViewed(screen, selected)
 
   useEffect(() => {
@@ -139,6 +149,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     const next = structuredClone(workflow.graph)
     graphRef.current = next
     setGraph(next)
+    setPathDetail(workflow.preview ? workflow : null)
     setReady(true)
     dirtyRef.current = false
     history.current.clear()
@@ -149,7 +160,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     previewRef.current = null
     saver.current = new GraphSaver(workflow.revision, async (base, nextGraph) => saveWorkflowGraph(await store.ready(), workflow.id, base, nextGraph))
     setSource(workflow.source ?? 'graph')
-    if (!scriptDirty.current) setScriptText(workflow.script ?? '')
+    setScriptText(workflow.script ?? '')
     sync(workflow.id, false)
     store.upsertWorkflow(workflow)
     store.rememberWorkflowDetail(workflow)
@@ -169,6 +180,14 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     void (async () => {
       try {
         const client = await store.ready()
+        if (selected.startsWith('claude:')) {
+          const { run } = await fetchWorkflowRun(client, selected)
+          if (cancel) return
+          runIdRef.current = selected
+          setLiveRun(run)
+          sync(selected, false)
+          return
+        }
         const { workflow } = await fetchWorkflow(client, selected, false)
         if (cancel) return
         adopt(workflow)
@@ -192,7 +211,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       }
     })()
     return () => { cancel = true }
-  }, [selected])
+  }, [selected, reload])
 
   useEffect(() => {
     const detail = store.workflowDetail
@@ -235,8 +254,9 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       dirtyRef.current = false
       sync(selected, false)
       if (result.workflow) {
+        setPathDetail(result.workflow.preview ? result.workflow : null)
         store.upsertWorkflow(result.workflow)
-        if (!scriptDirty.current) setScriptText(result.workflow.script ?? '')
+        setScriptText(result.workflow.script ?? '')
       }
     }
     return 'ok'
@@ -277,6 +297,11 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     if (phase === 'end' || phase === 'text') schedule()
   }
 
+  // Only trigger settings belong to the saved graph. Keep its original coordinates.
+  const editTrigger = ({ id, fields, schedule }: WorkflowNode) => {
+    edit(replaceNode(graphRef.current, id, (node) => ({ ...node, fields, schedule })), 'text')
+  }
+
   const restoreGraph = (next: Graph) => {
     graphRef.current = next
     setGraph(next)
@@ -309,16 +334,29 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     }
   }
 
+  function showStarted(started: RunDetail) {
+    if (selected !== started.workflowId) return
+    runIdRef.current = started.id
+    followRef.current = true
+    setViewed(null)
+    setLiveRun(started)
+    setRuns((current) => upsertRun(current, started))
+    sync(selected, dirtyRef.current)
+  }
+
   const run = async (fromNodeId?: string) => {
     if (!selected || await settle() !== 'ok') return
     try {
+      if (source === 'script' && store.isLoopback) {
+        const { workflow } = await fetchWorkflow(await store.ready(), selected)
+        if (reviewBots(store, workflow).length) {
+          setReview(workflow)
+          return
+        }
+        // Without a picker, let the host check whether the script can run as saved.
+      }
       const { run: started } = await startWorkflowRun(await store.ready(), selected, crypto.randomUUID(), fromNodeId)
-      runIdRef.current = started.id
-      followRef.current = true
-      setViewed(null)
-      setLiveRun(started)
-      setRuns((current) => upsertRun(current, started))
-      sync(selected, dirtyRef.current)
+      showStarted(started)
     } catch (error) {
       if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
     }
@@ -330,12 +368,50 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       if (previous && previous !== id && (await settle()) === 'failed') return
       hold.current = false
       setNotice(null)
-      setSelected(id)
+      // An external edit may have prevented the initial load from registering a session.
+      if (previous === id && !ready) setReload(value => value + 1)
+      else setSelected(id)
     })()
   }
   const pinned = selected ? isWorkflowPinned(store.computer.id, selected) : false
   const stepMap = latestStepByNode(steps)
-  const calls = steps.filter((step) => step.nodeId.startsWith('call-') && !shown.nodes.some((node) => node.id === step.nodeId))
+  const [unfolded, setUnfolded] = useState<Set<string>>(() => new Set())
+  const visible = (step: WorkflowStep) => !step.foldedUnder || unfolded.has(step.foldedUnder)
+  const toggleGroup = (id: string) => setUnfolded(current => {
+    const next = new Set(current)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
+  if (native) {
+    const observed = liveRun?.id === selected ? liveRun : null
+    const issued = observed?.steps.filter(visible) ?? []
+    return (
+      <div className="workflow-observation" ref={page}>
+        <VStack gap={12}>
+          <Text weight="semibold">{summary?.title}</Text>
+          <Text tone="secondary">{tr('Read only')}</Text>
+          {notice ? <Text>{tr(notice)}</Text> : null}
+          {observed ? <Text>{tr(runStatusLabel(observed.status))}</Text> : null}
+          {issued.map((step, index) => (
+            <VStack key={step.id} gap={4}>
+              {/* eslint-disable-next-line interface/text -- phase title from the workflow author */}
+              {step.phase && step.phase !== issued[index - 1]?.phase ? <Text weight="semibold">{step.phase}</Text> : null}
+              <Text>{stepTitle(step, tr)}</Text>
+              <StepDuration step={step} />
+              {step.moreStates && Object.keys(step.moreStates).length > 0 && <HStack gap={8}>
+                <IconButton title={unfolded.has(step.id) ? 'Show less' : 'Show more'} icon={unfolded.has(step.id) ? 'chevron.down' : 'chevron.right'} onClick={() => toggleGroup(step.id)} />
+                <Text tone="secondary">{Object.entries(step.moreStates).map(([state, count]) => count + ' ' + tr(runStatusLabel(state))).join(' · ')}</Text>
+              </HStack>}
+              <Text tone="secondary">{step.agents?.join(' → ')} · {tr(runStatusLabel(step.status))}</Text>
+            </VStack>
+          ))}
+        </VStack>
+      </div>
+    )
+  }
+  const displayedRun = historical ? viewed : liveRun
+  const calls = steps.filter((step) => visible(step) && step.nodeId.startsWith('call-') && !shown.nodes.some((node) => node.id === step.nodeId))
 
   return (
     <div className="workflows-page" ref={page}>
@@ -366,8 +442,8 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
         previewId={previewId}
         previewLabel={versionLabelText}
         pinned={pinned}
-        notice={notice}
-        scripted={source === 'script'}
+        notice={draft ? null : notice}
+        scripted={source === 'script' && !paths}
         canUndo={undoable.undo}
         canRedo={undoable.redo}
         onUndo={undo}
@@ -393,8 +469,10 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       {selected && ready ? (
         <WorkflowCanvas
           workflowId={selected}
-          graph={shown}
-          readOnly={versionGraph !== null || historical}
+          graph={paths ? withTriggers(paths, shown) : shown}
+          onTrigger={paths ? editTrigger : undefined}
+          onSource={paths ? (line) => void openScript(line) : undefined}
+          readOnly={!!paths || versionGraph !== null || historical}
           scripted={source === 'script'}
           ready={ready}
           steps={stepMap}
@@ -419,29 +497,17 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
           </VStack>
         </div>
       )}
-      {calls.length > 0 ? (
-        <div className="workflow-calls">
-          {calls.map((step) => (
-            <VStack key={step.id} gap={4}>
-              <Text weight="semibold">{stepTitle(step, tr)}</Text>
-              {step.status === 'approval' ? (
-                <HStack gap={8}>
-                  <Button onClick={() => void decide(step.id, true)}>Approve</Button>
-                  <Button onClick={() => void decide(step.id, false)}>Reject</Button>
-                </HStack>
-              ) : (
-                <Text tone={runTone(step.status)}>{tr(runStatusLabel(step.status))}</Text>
-              )}
-            </VStack>
-          ))}
-        </div>
-      ) : null}
+      {calls.length > 0 && <WorkflowCalls key={displayedRun?.id ?? selected} run={displayedRun} calls={calls}
+        unfolded={unfolded} toggle={toggleGroup} retry={id => void retry(id)} decide={(id, approved) => void decide(id, approved)} />}
+      {review && selected === review.id ? <WorkflowReview workflow={review} close={() => setReview(null)} started={showStarted} /> : null}
       <Dialog open={renaming} title={tr('Rename')} actions={[{ title: 'Rename', action: () => void rename() }]} onClose={() => setRenaming(false)}>
         <TextInput className="workflow-input" data-autofocus aria-label={tr('Name')} value={name} onChange={(event) => setName(event.target.value)} />
       </Dialog>
       <Dialog open={confirmDelete} title={tr('Delete workflow')} actions={[{ title: 'Delete workflow', destructive: true, action: () => void remove() }]} onClose={() => setConfirmDelete(false)} />
-      <Dialog open={scriptOpen} cardClassName="workflow-script-dialog" title={tr('Script')} actions={[{ title: 'Save', action: () => void saveScript() }]} onClose={() => setScriptOpen(false)}>
-        <TextArea className="workflow-input workflow-script" aria-label={tr('Script')} value={scriptText} onChange={(event) => { scriptDirty.current = true; setScriptText(event.target.value) }} />
+      <Dialog open={draft !== null} cardClassName="workflow-script-dialog" title={tr('Script')} message={notice ? tr(notice) : undefined}
+        actions={draft?.readOnly ? [] : [{ title: 'Save', disabled: savingScript, action: () => void saveScript() }]}
+        cancel={savingScript ? null : 'Cancel'} onCancel={() => { setDraft(null); setNotice(null) }} onClose={() => {}}>
+        {draft ? <WorkflowScriptEditor draft={draft} saving={savingScript} /> : null}
       </Dialog>
     </div>
       <ChatSidePanel open={chatting} filled={!chatPanel.beside} width={chatPanel.width} max={chatPanel.max} onResize={(w) => setChatWidth(chatPanel.dragged(w))}>
@@ -450,7 +516,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     </div>
   )
 
-  async function openScript() {
+  async function openScript(line?: number) {
     if (!selected) return
     if ((await settle()) !== 'ok' || !selected) return
     const id = selected
@@ -458,9 +524,9 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       const { workflow } = await fetchWorkflow(await store.ready(), id, false)
       if (selected !== id) return
       adopt(workflow)
-      setScriptText(workflow.script ?? '')
-      scriptDirty.current = false
-      setScriptOpen(true)
+      const text = workflow.script ?? ''
+      setNotice(null)
+      setDraft({ id, readOnly: workflow.location?.readOnly, revision: workflow.revision, source: text, text, line: workflow.revision === pathDetail?.revision ? line : undefined })
     } catch (error) {
       if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
     }
@@ -469,21 +535,21 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   async function saveScript() {
     if (!selected || !saver.current) return
     const id = selected
-    const text = scriptText
-    if ((await settle()) !== 'ok' || !saver.current || selected !== id) return
+    if (!draft || draft.readOnly || draft.id !== id || savingScript) return
+    const current = saver.current
+    setSavingScript(true)
+    setNotice(null)
     try {
-      const result = await saveWorkflowScript(await store.ready(), id, saver.current.revision, text)
-      if (selected !== id) return
-      if (!result.ok) {
-        adopt(result.workflow)
-        setNotice('This workflow was edited somewhere else')
-      } else {
-        adopt(result.workflow)
-      }
-      setScriptOpen(false)
-      scriptDirty.current = false
+      if ((await settle()) !== 'ok' || saver.current !== current) return
+      const result = await saveWorkflowScript(await store.ready(), id, draft.revision, draft.text)
+      if (saver.current !== current) return
+      adopt(result.workflow)
+      if (result.ok) setDraft(null)
+      else setNotice('This workflow was edited somewhere else')
     } catch (error) {
       if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      setSavingScript(false)
     }
   }
 
@@ -615,8 +681,14 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   async function retry(stepId: string) {
-    const { step: result } = await retryWorkflowStep(await store.ready(), stepId)
-    setSolo((current) => [...current, result])
+    const run = historical ? viewed : liveRun
+    try {
+      const { step: result } = await retryWorkflowStep(await store.ready(), stepId)
+      if (run?.steps.some((step) => step.id === stepId)) await adoptRun(run.id)
+      else setSolo((current) => [...current, result])
+    } catch (error) {
+      if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    }
   }
 
   async function decide(stepId: string, approved: boolean) {
@@ -657,16 +729,17 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 }
 
-function runTone(status: string): 'text' | 'added' | 'danger' | 'attention' | 'secondary' {
-  if (status === 'done') return 'added'
-  if (status === 'failed') return 'danger'
-  if (status === 'approval') return 'attention'
-  if (status === 'running' || status === 'stopping') return 'text'
-  return 'secondary'
-}
-
 function upsertRun(current: RunSummary[], run: RunSummary): RunSummary[] {
   const next = current.filter((item) => item.id !== run.id)
   next.push({ id: run.id, number: run.number, source: run.source, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, error: run.error })
   return next.sort((a, b) => b.number - a.number)
+}
+
+function withTriggers(preview: Graph, saved: Graph): Graph {
+  const nodes = preview.nodes.map((node) => {
+    if (node.kind !== 'trigger') return node
+    const trigger = saved.nodes.find((item) => item.id === node.id)
+    return trigger ? { ...trigger, at: node.at } : node
+  })
+  return { ...preview, nodes }
 }

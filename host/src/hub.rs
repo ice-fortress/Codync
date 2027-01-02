@@ -98,6 +98,17 @@ impl Runtime {
         self.status == BotStatus::Working || (self.status == BotStatus::NeedsYou && self.started_at.is_some())
     }
 
+    /// No turn runs any more, and nothing needs the user.
+    pub(crate) fn rest(&mut self) {
+        self.status = BotStatus::Idle;
+        self.activity = String::new();
+        self.started_at = None;
+        self.lane = None;
+        self.message = None;
+        self.session = None;
+        self.mode_waits = None;
+    }
+
     /// The agent `cfg`'s bot runs on now: a fallback's while it answers, else its own.
     pub fn agent<'a>(&'a self, cfg: &'a BotConfig) -> &'a str {
         self.agent_step.as_ref().map_or(cfg.backend.as_str(), |s| s.agent.as_str())
@@ -166,7 +177,8 @@ impl AgentStep {
 pub enum ActorGone {
     /// None was started for it (or it was stopped and taken out).
     Unknown,
-    /// Its actor ended by itself while still listed.
+    /// Its actor's task ended while still listed, as when the runtime goes down (one that breaks is replaced:
+    /// `agent::bot::revive`).
     Stopped,
 }
 
@@ -396,6 +408,7 @@ impl Hub {
         crate::agent::fallback::resend::arm_all(self);
         crate::agent::fallback::watch_rests(self);
         crate::market::requests::watch_age(self);
+        crate::market::agent_sign_in::watch(self);
         crate::chat::group::across::members::restore(self);
         crate::chat::group::across::reading::restore(self);
         let hub = self.clone();
@@ -487,13 +500,21 @@ impl Hub {
         Ok(h.tx.send(cmd).map_err(|_| ActorGone::Stopped)?)
     }
 
+    /// [`Self::send_cmd`] to every actor that runs: the bots', their threads' and group chats'.
+    pub fn send_each(&self, cmd: impl Fn() -> Cmd) {
+        for actor in self.bots.locked().values() {
+            // One that ended has no agent.
+            let _ = actor.tx.send(cmd());
+        }
+    }
+
     /// Stops `bot_id`: its turn, what it has queued, and the messages its chat already shows that haven't reached its
     /// actor yet.
     pub fn stop_bot(&self, bot_id: &str) -> Result<()> {
         self.send_cmd(bot_id, Cmd::Stop { seen: self.store.last_seq(bot_id) })
     }
 
-    /// An actor for `bot_id` that ended by itself while still listed, as a crashed one is until it is taken out.
+    /// An actor for `bot_id` whose task ended while still listed ([`ActorGone::Stopped`]).
     #[cfg(test)]
     pub(crate) fn list_ended_actor(&self, bot_id: &str) {
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
@@ -932,7 +953,7 @@ mod tests {
     #[tokio::test]
     async fn inserting_a_pending_card_once_broadcasts_one_waiting_badge() {
         let hub = hub();
-        hub.store.save_bot(&bot("b1", "Ada", "/tmp")).unwrap();
+        hub.store.save_bot(&bot("b1", "Ada", "/nowhere")).unwrap();
         let mut events = hub.events.subscribe();
         for _ in 0..2 {
             hub.add_entry_once(
@@ -952,9 +973,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn what_is_sent_to_each_reaches_the_threads_at_work_too() {
+        let hub = hub();
+        let mut heard = ["b1", "thread-1"].map(|id| hub.attach_bot_for_test(id));
+        hub.send_each(|| Cmd::KeeperRestarted);
+        assert!(heard.iter_mut().all(|actor| matches!(actor.try_recv(), Ok(Cmd::KeeperRestarted))));
+    }
+
+    #[tokio::test]
     async fn only_a_threads_background_work_is_told_to_the_clients() {
         let hub = hub();
-        let chat = bot("b1", "Ada", "/tmp");
+        let chat = bot("b1", "Ada", "/nowhere");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..chat.clone() };
         for cfg in [&chat, &thread] {
             hub.store.save_bot(cfg).expect("saved");

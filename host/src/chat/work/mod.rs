@@ -30,6 +30,7 @@ mod later;
 mod leftovers;
 pub mod level;
 pub mod names;
+mod nested;
 mod outcome;
 mod overlap;
 mod phase;
@@ -74,7 +75,7 @@ pub use tasks::{
 pub use tasks::{Party, rewrite_approvals, task_title, thread_ended_by, thread_of_task, thread_works, threads_working};
 pub use tell::{Concluded, NOT_WORKING, conclude, is_passed_on, kept, tell_choice};
 pub use thread::{
-    Refused as ThreadRefused, heard, message, picked_up, read_apps_words, reopen_for_answer, rest, taken_out,
+    Refused as ThreadRefused, heard, message, picked_up, read_apps_words, reopen_for_answer, rest, resume, taken_out,
     thread as thread_of, unhear, users_words, wake, went_on, written,
 };
 pub use thread_model::{Agent as ThreadAgent, Pick as ThreadPick, set_model as set_thread_model, switch_back};
@@ -98,7 +99,7 @@ use crate::chat::group::{self, chats};
 use crate::chat::rounds::{self, End};
 use crate::chat::team::{conclusion, conversation};
 use crate::hub::Hub;
-use crate::store::rounds::Reason;
+use crate::store::rounds::{Reason, Via};
 use crate::store::{BotConfig, Entry, Store, now_ms};
 use anyhow::{Result, anyhow};
 pub use phase::SettleWhy;
@@ -108,6 +109,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tasks::Task;
 
 /// An ended task stays in its box this long, then goes to the [`archive`] with its thread, kept until the user's
@@ -121,6 +123,8 @@ const MAX_REPORT: usize = 8_000;
 const POINTER_MAX: usize = 200;
 /// Why a task that a host restart cut off, and that can't pick up, didn't finish.
 pub const CUT_OFF: &str = "the computer's Codync restarted while it worked";
+/// Why a task failed that Codync itself broke in (`agent::bot::revive`).
+pub const BROKE: &str = "something went wrong in Codync while it worked";
 /// Why a task whose thread's turn never began didn't finish; the error follows.
 const NOT_STARTED: &str = "it could not start: ";
 
@@ -195,6 +199,7 @@ impl Report {
 }
 
 /// How a thread's turn ended (from its actor).
+#[derive(Clone)]
 pub enum Outcome {
     Done(Option<String>),
     /// It ended normally while work it left runs in the background: work its agent reports
@@ -616,6 +621,20 @@ fn task_of(store: &Store, cfg: &BotConfig) -> Option<Task> {
     tasks::of_thread(&tasks::load(store, cfg.thread_of.as_deref()?), &cfg.id).cloned()
 }
 
+/// Local user or bot work, excluding group, plan, routine, external app and remote tasks.
+pub(crate) fn local_workflow_task(store: &Store, cfg: &BotConfig) -> Option<String> {
+    let task = task_of(store, cfg)?;
+    (cfg.in_box()
+        && !cfg.plan
+        && cfg.workflow.is_none()
+        && task.kind.is_work()
+        && task.source.own()
+        && task.chat.is_own()
+        && task.started_by.is_none()
+        && task.setup.remote.is_none())
+    .then_some(task.id)
+}
+
 /// The task thread `cfg` works on, or worked on last (in its bot's box, else the archive), which its conversation
 /// stands for.
 fn shown_task(store: &Store, cfg: &BotConfig) -> Option<Task> {
@@ -790,29 +809,44 @@ pub fn turn_over(hub: &Arc<Hub>, bot: &str, stopped: bool) {
 /// are, and what the turn said is kept as progress. Nor when the turn said nothing to report: the host asks for the
 /// report once ([`phase::Phase::Settling`]). Whether its agent and session stay for either.
 pub fn finished(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome) -> bool {
+    finish(hub, cfg, outcome, SAVE_AGAIN)
+}
+
+/// How long until an end that couldn't be saved is tried again, each time: a database another program holds is free
+/// after a moment, a full disk only once somebody clears it. The hourly look (`sweep`) takes up what never was.
+const SAVE_AGAIN: &[Duration] =
+    &[Duration::from_secs(1), Duration::from_secs(10), Duration::from_mins(1), Duration::from_mins(10)];
+
+/// [`finished`]; `again`: when to try again if the end can't be saved.
+fn finish(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome, again: &'static [Duration]) -> bool {
     let hung = hub.work.hung.locked().remove(&cfg.id);
     // The host stopped it, not the user: its task owes a report and has none. One that came after all stands.
     let outcome = if hung && !matches!(outcome, Outcome::Done(Some(_))) { Outcome::Done(None) } else { outcome };
     // A group chat has no task: its turn's end is its page's, which waits for what the
     // turn left running (`rounds::ended`).
     let Some(bot) = cfg.thread_of.as_deref().filter(|_| cfg.in_box()) else {
-        let Some((page, side)) = conversation::of_fork(&hub.store, &cfg.id) else { return false };
+        if conversation::of_fork(&hub.store, &cfg.id).is_none() {
+            return false;
+        }
         if matches!(outcome, Outcome::Waiting { .. }) {
             return true;
         }
-        rounds::rested(hub, page, side);
+        side_rests(hub, cfg);
         return false;
     };
     let (owner, thread) = (bot.to_owned(), cfg.id.clone());
     let next = move |hub: &Arc<Hub>| dispatch::run(hub, &owner, Some(&thread));
     let left = matches!(outcome, Outcome::Waiting { .. });
+    let unsaved = outcome.clone();
     let mut goes_on = false;
     let mut settled = None;
     let mut asked = None;
+    let mut hung_on = None;
     let mut prior = None;
     let ended = tasks::change(hub, bot, |tasks| {
         if let Some(first) = thread::waiting(&hub.store, &cfg.id).first() {
             goes_on = true;
+            hung_on = tasks::of_thread(tasks, &cfg.id).and_then(|task| task.settling).filter(|_| hung);
             // An explicit steer joins the delegation. A separate typed turn has its own
             // destination. Save the preceding report before it can see any of those words.
             if direct_input(&first.data) && !matches!(outcome, Outcome::Stopped | Outcome::Waiting { .. }) {
@@ -850,7 +884,7 @@ pub fn finished(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome) -> bool {
             _ => {}
         }
         asked = task.settling.map(|s| s.why);
-        let mut ended = end_claimed(tasks, &cfg.id, outcome);
+        let mut ended = end_claimed(hub, tasks, &cfg.id, outcome);
         stamp_report(hub, &cfg.id, tasks, &mut ended);
         Ok(ended)
     });
@@ -861,6 +895,9 @@ pub fn finished(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome) -> bool {
     }
     if let Some(why) = settled {
         settled_event(hub, cfg, why, "asked");
+    }
+    if let Some(settling) = hung_on {
+        settled_event(hub, cfg, settling.why, "hung");
     }
     if let (Some(why), Ok(Some((task, _)))) = (asked, &ended) {
         let action = match (task.status, task.failure) {
@@ -880,11 +917,40 @@ pub fn finished(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome) -> bool {
         }
         Err(error) => {
             host_error!(hub, "couldn't save a task's end", error: &error, thread = %cfg.id);
+            finish_later(hub, cfg, unsaved, again);
             next(hub);
         }
     }
     // Its agent stays for the request it was just sent, as for the work it left running.
     goes_on && (left || settled.is_some())
+}
+
+/// The end of thread `cfg`'s task couldn't be saved, so its bot would never hear of it: tried again after the first of
+/// `again`, unless a turn of the thread ran since, whose end is its task's.
+fn finish_later(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome, again: &'static [Duration]) {
+    let Some((wait, later)) = again.split_first() else { return };
+    // Unit tests drive the box without a runtime: they have no later.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+    let (weak, cfg, last) = (Arc::downgrade(hub), cfg.clone(), hub.runtime(&cfg.id).ended);
+    runtime.spawn(async move {
+        tokio::time::sleep(*wait).await;
+        let Some(hub) = weak.upgrade() else { return };
+        let busy = dispatch::thread_state(&hub, &cfg.id, None) == dispatch::ThreadState::Busy;
+        if !busy && hub.runtime(&cfg.id).ended == last {
+            finish(&hub, &cfg, outcome, later);
+        }
+    });
+}
+
+/// Side session `cfg` has nothing left to do for now: its round goes on, and the worktree it worked in, when its thread's
+/// work is over, is looked over ([`worktree::over`]).
+fn side_rests(hub: &Arc<Hub>, cfg: &BotConfig) {
+    if let Some((page, side)) = chats::place(&cfg.id) {
+        rounds::rested(hub, page, side);
+    }
+    if cfg.is_thread_side() && is_worktree(&cfg.cwd) {
+        dispatch::run(hub, cfg.owner(), Some(&cfg.id));
+    }
 }
 
 /// Thread `cfg`'s task still works, but nothing of it runs or waits any more (`why`): the host asks it for its report
@@ -893,9 +959,7 @@ pub fn finished(hub: &Arc<Hub>, cfg: &BotConfig, outcome: Outcome) -> bool {
 /// (`rounds::rested`), which has no report to wait for.
 pub fn settle(hub: &Arc<Hub>, cfg: &BotConfig, why: SettleWhy) -> bool {
     let Some(bot) = cfg.thread_of.as_deref().filter(|_| cfg.in_box()) else {
-        if let Some((page, side)) = chats::place(&cfg.id) {
-            rounds::rested(hub, page, side);
-        }
+        side_rests(hub, cfg);
         return false;
     };
     let asked = tasks::change(hub, bot, |tasks| {
@@ -929,7 +993,7 @@ fn overdue(hub: &Arc<Hub>, bot: &str, thread: &str) {
             .and_then(|task| task.settling)
             .filter(|s| s.overdue(phase::busy(hub, thread), now_ms()));
         let Some(settling) = late else { return Ok(None) };
-        let mut over = end_claimed(tasks, thread, Outcome::Done(None));
+        let mut over = end_claimed(hub, tasks, thread, Outcome::Done(None));
         stamp_report(hub, thread, tasks, &mut over);
         Ok(over.map(|over| (over, settling.why)))
     });
@@ -950,8 +1014,7 @@ fn overdue(hub: &Arc<Hub>, bot: &str, thread: &str) {
 
 /// Whether `thread`'s turn still hangs where the watch found it, its transcript last changed at `step`: then its end
 /// fails the task (`NoReport`, [`finished`]), with what it said along the way. Asked by its actor as it stops the turn
-/// (`Cmd::StopHung`), so a step, a message or a card that came
-/// meanwhile keeps it going.
+/// (`Cmd::StopHung`), so a step or a card that came meanwhile keeps it going.
 pub(crate) fn hung_at(hub: &Hub, thread: &str, step: i64) -> bool {
     let hung = phase::reporting(hub, thread) && watch::last_step(hub, thread) == Some(step);
     if hung {
@@ -980,27 +1043,29 @@ pub fn round_started(hub: &Hub, cfg: &BotConfig) {
 }
 
 /// Whether thread `cfg` works in a worktree of one of its bot's tasks that went or is on its way out, whose folder may
-/// still be there.
+/// still be there. Asked as its turn starts, under the lock that one is taken to be removed under
+/// (`worktree::claim_removal`): either this sees it go, or that sees a side session at work there.
 pub fn leaves_worktree(hub: &Hub, cfg: &BotConfig) -> bool {
     let Some(bot) = cfg.thread_of.as_deref().filter(|_| is_worktree(&cfg.cwd)) else { return false };
+    let _g = hub.work.boxes.locked();
     tasks::load(&hub.store, bot).iter().filter_map(|t| t.worktree.as_ref()).any(|w| w.leaves(&cfg.cwd))
 }
 
-/// Moves a thread whose worktree folder disappeared on disk back to its task's folder, when that folder exists.
-/// Returns the new working folder if moved.
+/// Moves the thread that `cfg` is, or speaks for, back to the folder of the task it works on or worked on last, when that
+/// folder exists: its worktree's disappeared on disk. Returns the new working folder if moved.
 pub fn back_to_task_folder(hub: &Hub, cfg: &BotConfig) -> Option<String> {
     let bot = cfg.thread_of.as_deref()?;
     let owner = hub.store.bot(bot).ok().flatten()?.config;
-    let task = task_of(&hub.store, cfg)?;
-    let folder = task.folder(&owner);
+    let mut thread = hub.store.bot(cfg.thread_id()).ok().flatten().map_or_else(|| cfg.clone(), |row| row.config);
+    let folder = shown_task(&hub.store, &thread)?.folder(&owner);
     if folder == cfg.cwd || !std::path::Path::new(&folder).is_dir() {
         return None;
     }
-    let mut row = hub.store.bot(&cfg.id).ok().flatten().map_or_else(|| cfg.clone(), |r| r.config);
-    row.cwd.clone_from(&folder);
+    thread.cwd.clone_from(&folder);
+    // A side session takes its thread's folder at its next turn (`group::chats::sync`).
     let saved = {
         let _g = hub.emit_lock.locked();
-        hub.store.save_bot(&row)
+        hub.store.save_bot(&thread)
     };
     if let Err(error) = saved {
         tracing::warn!(thread = %cfg.id, error = format!("{error:#}"), "couldn't move a thread back to its task folder");
@@ -1100,10 +1165,12 @@ pub fn stopped_by_app(hub: &Hub, bot: &str, id: &str) -> Result<()> {
     })
 }
 
-/// [`end`], with the ended task's worktree claimed.
-fn end_claimed(tasks: &mut [Task], thread: &str, outcome: Outcome) -> Option<Over> {
+/// [`end`], with the ended task's worktree claimed, but for one that a side session of `thread` still answers in: that is
+/// looked over once it is done ([`side_rests`]).
+fn end_claimed(hub: &Hub, tasks: &mut [Task], thread: &str, outcome: Outcome) -> Option<Over> {
     let mut task = end(tasks, thread, outcome)?;
-    let worktree = worktree::claim(tasks, &task.id);
+    let used = task.worktree.is_some() && dispatch::sides_work(hub, thread, None);
+    let worktree = if used { None } else { worktree::claim(tasks, &task.id) };
     // Held for the work that follows it, but its thread removed it: its report says so, not that work goes on there.
     if worktree.is_none()
         && let Some(held) = tasks.iter_mut().find(|i| i.id == task.id).and_then(|i| i.worktree.as_mut())
@@ -1398,9 +1465,9 @@ fn task_over(hub: &Hub, thread: &str, ended_at: Option<i64>) {
 }
 
 /// What others asked `thread` (`asks`) for its task that ended goes unanswered, and so does what it asked itself that
-/// nobody took up; its side sessions on it stop. A task
-/// that followed it there may work already (its worktree was looked over first): what that one was asked since
-/// `ended_at` stays. Both are picked here, so nothing that comes later is.
+/// nobody took up; its side sessions stop, but for one that still answers whoever has it work. A task that followed it
+/// there may work already (its worktree was looked over first): what that one was asked since `ended_at` stays. Both are
+/// picked here, so nothing that comes later is.
 fn told_over(hub: &Hub, thread: &str, ended_at: Option<i64>) {
     let (Ok(runtime), Some(hub)) = (tokio::runtime::Handle::try_current(), hub.me()) else { return };
     let followed = ended_at.filter(|_| {
@@ -1429,17 +1496,30 @@ pub(crate) fn with_boxes_held<T>(hub: &Hub, run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// `thread`'s side sessions whose turn began by `until` (ms). `followed`: another task works on it since, so one with no
-/// turn yet may be about to begin that one's and isn't among them.
+/// `thread`'s side sessions whose turn began by `until` (ms), apart from those that answer whoever has it work.
+/// `followed`: another task works on it since, so one with no turn yet may be about to begin that one's and isn't among
+/// them.
 fn sides_until(hub: &Hub, thread: &str, until: i64, followed: bool) -> Vec<String> {
+    let owed = owed_outside(hub, thread);
     let sides = conversation::of(&hub.store, thread).into_iter();
     sides
         // A finished-work query is independent of the lifetime of a later task.
         .filter(|id| !conversation::get(&hub.store, id).is_some_and(|talk| conversation::own_work(hub, &talk)))
+        .filter(|id| !owed.contains(id))
         .map(|talk| chats::id(&talk, thread))
         .filter(|side| hub.has_actor(side))
         .filter(|side| hub.runtime(side).started_at.map_or(!followed, |at| at <= until))
         .collect()
+}
+
+/// The pages on which `thread` still owes the outside party that started it an answer: the end of its work leaves that
+/// standing ([`rounds::asked_of`]). None once the work was stopped, which stops what its side sessions do as well.
+fn owed_outside(hub: &Hub, thread: &str) -> HashSet<String> {
+    let task = hub.store.bot(thread).ok().flatten().and_then(|row| shown_task(&hub.store, &row.config));
+    if task.is_some_and(|task| task.status == Status::Stopped) {
+        return HashSet::new();
+    }
+    rounds::unanswered(hub, thread).into_iter().filter(|q| q.via == Via::OwnThread).map(|q| q.page).collect()
 }
 
 /// `task` of `bot` ended: says so (`work_finished`), and its result goes where its source reads it.
@@ -1491,13 +1571,15 @@ pub fn forget(hub: &Hub, bot: &str) {
     hub.work.rings.forget(bot);
 }
 
-/// `bot`'s tasks that ended over [`KEEP_MS`] ago leave its box for the archive, once their last report was read.
+/// `bot`'s tasks that ended over [`KEEP_MS`] ago leave its box for the archive, once their last report was read and
+/// their thread answered what it was asked (its side session finds it in the box).
 fn age(hub: &Hub, bot: &str) {
     let now = now_ms();
     let aged = tasks::change(hub, bot, |tasks| {
         // An open plan stays until the user starts work from it or ends it.
         let told = |i: &Task| !plan::is_open(i) && i.unread().next().is_none();
-        let old = |i: &Task| told(i) && i.ended_at.is_some_and(|at| now - at > KEEP_MS);
+        let answered = |i: &Task| i.thread.as_deref().is_none_or(|t| rounds::unanswered(hub, t).is_empty());
+        let old = |i: &Task| told(i) && i.ended_at.is_some_and(|at| now - at > KEEP_MS) && answered(i);
         if !tasks.iter().any(old) {
             return Ok(());
         }
@@ -1596,7 +1678,7 @@ fn pick_up(hub: &Arc<Hub>, bot: &str, asked: &HashSet<String>) -> Result<()> {
         let undelivered: Vec<Task> = tasks.iter().flat_map(|i| i.unread().map(move |report| with(i, report))).collect();
         let failed: Vec<Over> = cut_off
             .iter()
-            .filter_map(|thread| end_claimed(tasks, thread, Outcome::Failed(Failure::Restart, CUT_OFF.into())))
+            .filter_map(|thread| end_claimed(hub, tasks, thread, Outcome::Failed(Failure::Restart, CUT_OFF.into())))
             .collect();
         Ok((resumed, idle, failed, undelivered, recheck))
     })?;
@@ -1667,25 +1749,30 @@ pub fn entries(hub: &Hub, bot: &str, id: &str, limit: i64) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::chat::team::Hold;
 
-    /// A box that won't save says what SQLite ran into, never only that it failed (`HostError` `cause`).
-    #[test]
-    fn a_task_end_that_wont_save_is_reported_with_its_cause() {
+    /// Thread `thread-1` of `b1`, whose store is on a disk where something else gets at it too.
+    fn thread_on_disk() -> (Arc<Hub>, BotConfig, rusqlite::Connection) {
         let dir = std::env::temp_dir().join(format!("codync-work-cause-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("a folder");
         let db = dir.join("t.db");
         let identity = crate::remote::identity::Identity::load_or_create(&dir).expect("an identity");
         let hub = Hub::new(Store::open(&db).expect("a store"), "cause-test".into(), identity, "test".into(), 0);
-        let cfg = crate::chat::calls::context::tests::bot("b1", "Mika", "/tmp");
+        let cfg = crate::chat::calls::context::tests::bot("b1", "Mika", "/nowhere");
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..cfg };
         hub.store.save_bot(&thread).expect("saved");
-        rusqlite::Connection::open(&db)
-            .expect("open")
-            .execute_batch("ALTER TABLE kv RENAME TO kv_gone")
-            .expect("broken");
+        (hub, thread, rusqlite::Connection::open(&db).expect("open"))
+    }
+
+    /// A box that won't save says what SQLite ran into, never only that it failed (`HostError` `cause`).
+    #[test]
+    fn a_task_end_that_wont_save_is_reported_with_its_cause() {
+        let (hub, thread, disk) = thread_on_disk();
+        disk.execute_batch("ALTER TABLE kv RENAME TO kv_gone").expect("broken");
 
         finished(&hub, &thread, Outcome::Done(Some("All green.".into())));
 
@@ -1695,14 +1782,51 @@ mod tests {
         assert_eq!(report.cause, Some("sqlite:error"));
     }
 
+    /// Nothing else would tell its bot for an hour, and then only that the work was lost.
+    #[tokio::test(start_paused = true)]
+    async fn a_task_end_that_wont_save_is_saved_once_it_can_be() {
+        let (hub, thread, disk) = thread_on_disk();
+        put_working_for_test(&hub.store, "b1", "thread-1");
+        disk.execute_batch("ALTER TABLE kv RENAME TO kv_gone").expect("broken");
+        finished(&hub, &thread, Outcome::Done(Some("All green.".into())));
+        // Tried once more meanwhile, in vain too.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        disk.execute_batch("ALTER TABLE kv_gone RENAME TO kv").expect("whole again");
+        let task = || tasks::load(&hub.store, "b1").remove(0);
+        assert_eq!(task().status, Status::Working);
+
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!((task().status, task().result.as_deref()), (Status::Done, Some("All green.")));
+    }
+
+    /// What its thread has come to since is the task's end, not what couldn't be saved.
+    #[tokio::test(start_paused = true)]
+    async fn a_task_end_that_wouldnt_save_is_let_go_once_its_thread_goes_on() {
+        use crate::hub::BotStatus;
+        for (since, status, ended) in [("its next turn runs", BotStatus::Working, 1), ("one ended", BotStatus::Idle, 2)]
+        {
+            let (hub, thread, disk) = thread_on_disk();
+            let _actor = hub.attach_bot_for_test("thread-1");
+            put_working_for_test(&hub.store, "b1", "thread-1");
+            let turn = |status, ended| hub.set_runtime("thread-1", |r| (r.status, r.ended) = (status, Some(ended)));
+            turn(BotStatus::Idle, 1);
+            disk.execute_batch("ALTER TABLE kv RENAME TO kv_gone").expect("broken");
+            finished(&hub, &thread, Outcome::Done(Some("All green.".into())));
+            disk.execute_batch("ALTER TABLE kv_gone RENAME TO kv").expect("whole again");
+            turn(status, ended);
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(tasks::load(&hub.store, "b1")[0].status, Status::Working, "{since}");
+        }
+    }
+
     /// A thread's task ended and the one that follows it works there before the first one's end is handed on (its
     /// worktree was looked over): only what the ended one was told goes unanswered, and only its side turns stop.
     #[tokio::test]
     async fn a_tasks_end_leaves_what_the_task_that_followed_it_was_told() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        hub.store.save_bot(&bot("b1", "Mika", "/tmp")).expect("saved");
-        let thread = |id: &str| BotConfig { thread_of: Some("b1".into()), ..bot(id, "Mika", "/tmp") };
+        hub.store.save_bot(&bot("b1", "Mika", "/nowhere")).expect("saved");
+        let thread = |id: &str| BotConfig { thread_of: Some("b1".into()), ..bot(id, "Mika", "/nowhere") };
         let told = thread("thread-1");
         hub.store.save_bot(&told).expect("saved");
         let side = |other: &str| {
@@ -1727,7 +1851,7 @@ mod tests {
                 if !waits(id) {
                     return true;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
             false
         };
@@ -1745,6 +1869,84 @@ mod tests {
         told_over(&hub, "thread-1", Some(200));
         assert!(ended("new").await);
         assert_eq!(sides_until(&hub, "thread-1", 200, false).len(), 3);
+    }
+
+    /// The task `a` of `b1` that `thread-1` worked, which ended `status`, and the page of that thread with outside app
+    /// `app`.
+    fn ended_with_apps(status: &str) -> (Arc<Hub>, impl Fn(&str) -> String) {
+        use crate::chat::calls::context::tests::{bot, folder, hub};
+        let hub = hub();
+        // Nothing takes up what is put on a page.
+        hub.rounds.hold();
+        hub.store.save_bot(&bot("b1", "Mika", &folder())).expect("saved");
+        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("thread-1", "Mika", &folder()) };
+        hub.store.save_bot(&thread).expect("saved");
+        let task = json!([{"id": "a", "title": "a", "brief": "x", "status": status, "order": 1, "createdAt": 0,
+            "startedAt": 1, "endedAt": 100, "thread": "thread-1", "source": {"kind": "user"}}]);
+        hub.store.kv_set(&format!("{}b1", tasks::PREFIX), &task.to_string()).expect("saved");
+        let on = hub.clone();
+        let page = move |app: &str| {
+            let rule = crate::store::PeerRule::Sender { from: format!("app:{app}") };
+            let app = conversation::Side::Peer { id: app, name: app, rule: &rule };
+            conversation::between(&on, &thread, app).expect("made").id
+        };
+        (hub, page)
+    }
+
+    /// A thread's task ended while its side session answers what the app that started it asked: that is answered all the
+    /// same, so its turn goes on, and only the one for another app stops. A Stop of the thread ends both.
+    #[tokio::test]
+    async fn a_tasks_end_leaves_the_side_session_that_answers_whoever_started_it() {
+        for (status, stops) in [("done", false), ("failed", false), ("stopped", true)] {
+            let (hub, page) = ended_with_apps(status);
+            let (own, other) = (page("own"), page("other"));
+            rounds::put_asked_on(&hub, "mine", ("thread-1", &own), Via::OwnThread, 50);
+            rounds::put_asked_on(&hub, "theirs", ("thread-1", &other), Via::ToThread, 50);
+            let [own, other] = [own, other].map(|page| chats::id(&page, "thread-1"));
+            for side in [&own, &other] {
+                hub.list_ended_actor(side);
+            }
+            let stopped = sides_until(&hub, "thread-1", 100, false);
+            assert!(stopped.contains(&other), "{status}: another app's goes unanswered: {stopped:?}");
+            assert_eq!(stopped.contains(&own), stops, "{status}: {stopped:?}");
+        }
+    }
+
+    /// A thread's work ends while its side session still answers, or waits for the user to approve something for that: the
+    /// worktree both work in isn't taken to be looked over yet.
+    #[tokio::test]
+    async fn a_tasks_end_leaves_the_worktree_its_side_session_works_in() {
+        use crate::hub::BotStatus;
+        let (hub, page) = ended_with_apps("working");
+        let side = chats::id(&page("own"), "thread-1");
+        hub.list_ended_actor(&side);
+        let mut task = json!(tasks::load(&hub.store, "b1")[0]);
+        task["worktree"] = json!({"branch": "codync/a", "path": "/w", "cwd": "/w", "base": "abc", "left": "inUse"});
+        for (status, taken) in [(BotStatus::Working, false), (BotStatus::NeedsYou, false), (BotStatus::Idle, true)] {
+            hub.set_runtime(&side, |rt| (rt.status, rt.started_at) = (status, Some(50)));
+            let mut box_: Vec<Task> = serde_json::from_value(json!([task])).expect("tasks");
+            let ended = end_claimed(&hub, &mut box_, "thread-1", Outcome::Done(Some("All green.".into())));
+            let (ended, worktree) = ended.expect("its task ended");
+            assert_eq!((ended.status, worktree.is_some()), (Status::Done, taken), "{status:?}");
+        }
+    }
+
+    /// An ended thread's worktree is removed, and its side session still answers: in the task's folder, where the thread
+    /// goes too, so the next question finds the side session there.
+    #[test]
+    fn a_side_session_whose_threads_worktree_went_works_in_the_tasks_folder() {
+        for status in ["done", "stopped", "working"] {
+            let (hub, page) = ended_with_apps(status);
+            let gone = "/gone/worktree".to_owned();
+            let thread = hub.store.bot("thread-1").expect("read").expect("saved").config;
+            let folder = thread.cwd.clone();
+            hub.store.save_bot(&BotConfig { cwd: gone.clone(), ..thread.clone() }).expect("saved");
+            let side = BotConfig { id: chats::id(&page("own"), "thread-1"), cwd: gone, ..thread };
+            assert_eq!(back_to_task_folder(&hub, &side).as_ref(), Some(&folder), "{status}");
+            let thread = hub.store.bot("thread-1").expect("read").expect("saved").config;
+            assert_eq!(thread.cwd, folder, "{status}");
+            assert_eq!(back_to_task_folder(&hub, &BotConfig { cwd: thread.cwd, ..side }), None, "it is there");
+        }
     }
 
     /// A question waits for the work handed out for it: while a thread is at it, and until its report was read. Once the
@@ -1792,8 +1994,8 @@ mod tests {
     async fn at_host_start_every_report_nobody_has_read_goes_out_and_is_on_its_page_once() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("t1", "Mika", "/tmp") };
-        for cfg in [&bot("b1", "Mika", "/tmp"), &thread] {
+        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("t1", "Mika", "/nowhere") };
+        for cfg in [&bot("b1", "Mika", "/nowhere"), &thread] {
             hub.store.save_bot(cfg).expect("saved");
         }
         let mut done = working("a", "t1");
@@ -1823,7 +2025,7 @@ mod tests {
     async fn at_host_start_work_that_was_to_go_on_goes_on_as_the_same_run() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = bot("b1", "Mika", "/tmp");
+        let cfg = bot("b1", "Mika", "/nowhere");
         hub.store.save_bot(&cfg).expect("saved");
         let mut thread = BotConfig { id: "t1".into(), thread_of: Some("b1".into()), ..cfg.clone() };
         hub.store.save_bot(&thread).expect("saved");
@@ -1849,7 +2051,7 @@ mod tests {
     fn at_host_start_a_task_ended_over_a_week_ago_leaves_the_box_for_the_archive() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        hub.store.save_bot(&bot("b1", "Mika", "/tmp")).expect("saved");
+        hub.store.save_bot(&bot("b1", "Mika", "/nowhere")).expect("saved");
         hub.set_runtime("b1", |rt| rt.status = crate::hub::BotStatus::Working);
         let (now, day) = (now_ms(), 24 * 60 * 60 * 1000);
         let ended = |id: &str, ago: i64| {
@@ -1874,7 +2076,7 @@ mod tests {
     fn at_host_start_a_card_of_a_thread_whose_task_ended_expires() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = bot("b1", "Mika", "/tmp");
+        let cfg = bot("b1", "Mika", "/nowhere");
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), plan: true, ..cfg };
         hub.store.save_bot(&thread).expect("saved");
@@ -1896,7 +2098,7 @@ mod tests {
     fn a_threads_worktree_counts_as_the_project_it_was_made_of() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { projects: vec!["/code/other".into()], ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { projects: vec!["/code/other".into()], ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let worktree = crate::service::data_dir().join("worktrees/b1/a").to_string_lossy().into_owned();
         let thread =
@@ -1921,7 +2123,7 @@ mod tests {
     fn a_threads_approvals_follow_its_bots_when_they_change_and_at_host_start() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = bot("b1", "Mika", "/tmp");
+        let cfg = bot("b1", "Mika", "/nowhere");
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..cfg.clone() };
         hub.store.save_bot(&thread).expect("saved");
@@ -1957,7 +2159,7 @@ mod tests {
     fn a_thread_put_right_at_one_host_start_is_not_put_right_again_at_the_next() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { mode: Some("bypassPermissions".into()), ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { mode: Some("bypassPermissions".into()), ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig {
             id: "thread-1".into(),
@@ -1982,7 +2184,7 @@ mod tests {
     fn a_thread_left_on_its_bots_old_fallbacks_is_put_right_once_at_host_start() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { login_profile: Some("new".into()), ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { login_profile: Some("new".into()), ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let old = crate::store::Fallback {
             backend: cfg.backend.clone(),
@@ -2017,7 +2219,7 @@ mod tests {
     fn a_thread_on_a_fallback_its_chain_lost_hands_off_to_its_head_at_host_start() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { login_profile: Some("new".into()), ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { login_profile: Some("new".into()), ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let old = crate::store::Fallback {
             backend: cfg.backend.clone(),
@@ -2056,7 +2258,7 @@ mod tests {
             mode: Some("bypassPermissions".into()),
             thread_agent: Some(Fallback { backend: "claude".into(), ..Fallback::default() }),
             thread_mode: Some("plan".into()),
-            ..bot("b1", "Mika", "/tmp")
+            ..bot("b1", "Mika", "/nowhere")
         };
         hub.store.save_bot(&member).expect("saved");
         let id = chats::id("g1", "b1");
@@ -2073,7 +2275,7 @@ mod tests {
     fn a_threads_memory_switches_follow_its_bots() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { harness_memory: true, ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { harness_memory: true, ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..cfg.clone() };
         hub.store.save_bot(&thread).expect("saved");
@@ -2089,7 +2291,7 @@ mod tests {
     fn a_threads_agent_messaging_follows_its_bots() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = bot("b1", "Mika", "/tmp");
+        let cfg = bot("b1", "Mika", "/nowhere");
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..cfg.clone() };
         hub.store.save_bot(&thread).expect("saved");
@@ -2107,7 +2309,7 @@ mod tests {
     fn a_thread_that_missed_its_bots_browser_switch_takes_it_at_host_start() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { browser: true, ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { browser: true, ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), browser: false, ..cfg };
         hub.store.save_bot(&thread).expect("saved");
@@ -2120,7 +2322,7 @@ mod tests {
         use crate::chat::calls::context::tests::{bot, hub};
         use codync_mem::compaction::Threshold;
         let hub = hub();
-        let cfg = BotConfig { compaction: Threshold::Tokens(300_000), ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { compaction: Threshold::Tokens(300_000), ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..cfg.clone() };
         hub.store.save_bot(&thread).expect("saved");
@@ -2140,7 +2342,7 @@ mod tests {
     fn a_threads_idle_compaction_and_cache_warming_follow_its_bots() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let cfg = BotConfig { cache_warming: true, idle_compaction: true, ..bot("b1", "Mika", "/tmp") };
+        let cfg = BotConfig { cache_warming: true, idle_compaction: true, ..bot("b1", "Mika", "/nowhere") };
         hub.store.save_bot(&cfg).expect("saved");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..cfg.clone() };
         hub.store.save_bot(&thread).expect("saved");
@@ -2181,7 +2383,7 @@ mod tests {
         let mut stored = json!([task]);
         stored[0]["replyTo"] = "thread".into();
         let mut saved: [Task; 1] = serde_json::from_value(stored).expect("reloaded");
-        let mut over = end_claimed(&mut saved, "t1", Outcome::Failed(Failure::Restart, CUT_OFF.into()));
+        let mut over = end_claimed(&hub, &mut saved, "t1", Outcome::Failed(Failure::Restart, CUT_OFF.into()));
         stamp_report(&hub, "t1", &mut saved, &mut over);
         let (ended, _) = over.expect("cut off");
         assert_eq!(ended.status, Status::Failed);
@@ -2205,8 +2407,8 @@ mod tests {
         for (came, hops) in [(None, 2), (Some(5), 5), (Some(0), 1)] {
             let hub = hub();
             hub.rounds.hold();
-            hub.store.save_bot(&bot("b1", "Mika", "/tmp")).expect("saved");
-            let thread = BotConfig { thread_of: Some("b1".into()), ..bot("t1", "Mika", "/tmp") };
+            hub.store.save_bot(&bot("b1", "Mika", "/nowhere")).expect("saved");
+            let thread = BotConfig { thread_of: Some("b1".into()), ..bot("t1", "Mika", "/nowhere") };
             hub.store.save_bot(&thread).expect("saved");
             let tasks = json!([working("a", "t1")]).to_string();
             hub.store.kv_set(&format!("{}b1", tasks::PREFIX), &tasks).expect("saved");
@@ -2269,8 +2471,8 @@ mod tests {
     async fn a_turn_with_nothing_to_report_is_asked_for_it_once_then_fails() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        hub.store.save_bot(&bot("b1", "Mika", "/tmp")).expect("saved");
-        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("thread-1", "Mika", "/tmp") };
+        hub.store.save_bot(&bot("b1", "Mika", "/nowhere")).expect("saved");
+        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("thread-1", "Mika", "/nowhere") };
         hub.store.save_bot(&thread).expect("saved");
         // The bot's own turn runs, so the dispatcher starts nothing here.
         hub.set_runtime("b1", |rt| rt.status = crate::hub::BotStatus::Working);
@@ -2305,7 +2507,7 @@ mod tests {
     async fn a_report_asked_for_and_not_given_in_time_fails_its_task() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        hub.store.save_bot(&bot("b1", "Mika", "/tmp")).expect("saved");
+        hub.store.save_bot(&bot("b1", "Mika", "/nowhere")).expect("saved");
         hub.set_runtime("b1", |rt| rt.status = crate::hub::BotStatus::Working);
         let late = Settling { at: now_ms() - phase::SETTLE_DEADLINE_MS, why: SettleWhy::BackgroundEnded };
         let task = Task { settling: Some(late), ..working("i1", "thread-1") };
@@ -2327,8 +2529,8 @@ mod tests {
     async fn a_thread_asked_for_its_report_is_asked_again_after_a_restart() {
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        hub.store.save_bot(&bot("b1", "Mika", "/tmp")).expect("saved");
-        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("thread-1", "Mika", "/tmp") };
+        hub.store.save_bot(&bot("b1", "Mika", "/nowhere")).expect("saved");
+        let thread = BotConfig { thread_of: Some("b1".into()), ..bot("thread-1", "Mika", "/nowhere") };
         hub.store.save_bot(&thread).expect("saved");
         let old = Settling { at: 1, why: SettleWhy::BackgroundEnded };
         let task = Task { settling: Some(old), ..working("i1", "thread-1") };
@@ -2475,7 +2677,7 @@ mod tests {
     #[test]
     fn a_reopened_done_task_that_cannot_start_stays_done_and_reports_the_missing_folder() {
         let hub = crate::chat::calls::context::tests::hub();
-        let owner = crate::chat::calls::context::tests::bot("b1", "Mika", "/tmp");
+        let owner = crate::chat::calls::context::tests::bot("b1", "Mika", "/nowhere");
         let mut thread = BotConfig {
             thread_of: Some("b1".into()),
             ..crate::chat::calls::context::tests::bot("t1", "Mika", "/gone/worktree")
@@ -2512,9 +2714,11 @@ mod tests {
     #[test]
     fn a_reopened_task_stopped_before_it_started_does_not_read_done_later() {
         let hub = crate::chat::calls::context::tests::hub();
-        let owner = crate::chat::calls::context::tests::bot("b1", "Mika", "/tmp");
-        let mut thread =
-            BotConfig { thread_of: Some("b1".into()), ..crate::chat::calls::context::tests::bot("t1", "Mika", "/tmp") };
+        let owner = crate::chat::calls::context::tests::bot("b1", "Mika", "/nowhere");
+        let mut thread = BotConfig {
+            thread_of: Some("b1".into()),
+            ..crate::chat::calls::context::tests::bot("t1", "Mika", "/nowhere")
+        };
         let mut tasks = [Task { status: Status::Done, ended_at: Some(42), ..working("Ship", "t1") }];
         thread::reopen(&hub, &owner, &mut tasks[0], &mut thread).expect("reopened");
         // The user stops it while its agent still starts (`steer::stop_by`), then writes again.
@@ -2527,9 +2731,11 @@ mod tests {
     #[test]
     fn a_reopened_done_task_that_starts_and_then_fails_is_failed() {
         let hub = crate::chat::calls::context::tests::hub();
-        let owner = crate::chat::calls::context::tests::bot("b1", "Mika", "/tmp");
-        let mut thread =
-            BotConfig { thread_of: Some("b1".into()), ..crate::chat::calls::context::tests::bot("t1", "Mika", "/tmp") };
+        let owner = crate::chat::calls::context::tests::bot("b1", "Mika", "/nowhere");
+        let mut thread = BotConfig {
+            thread_of: Some("b1".into()),
+            ..crate::chat::calls::context::tests::bot("t1", "Mika", "/nowhere")
+        };
         hub.store.save_bot(&owner).expect("owner saved");
         hub.store.save_bot(&thread).expect("thread saved");
         let mut tasks = [Task {

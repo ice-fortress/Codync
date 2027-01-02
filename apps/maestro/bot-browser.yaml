@@ -9,8 +9,11 @@ tags:
   - bot-browser
 ---
 - evalScript: "${output.bot = { name: 'Shopper ' + maestro.platform }}"
-- runFlow: subflows/bot-list.yaml
-- tapOn: "Browser"
+- runFlow: subflows/start-app.yaml
+- runFlow:
+    file: subflows/extension.yaml
+    env:
+      CARD: "Browser"
 - extendedWaitUntil:
     visible: ".*127.0.0.1 · Needs you.*"
     timeout: 20000
@@ -18,6 +21,9 @@ tags:
 - extendedWaitUntil:
     visible: ".*Current.*"
     timeout: 10000
+- assertNotVisible: "Account"
+- assertVisible: "Close tab"
+- assertVisible: "Close the browser"
 - takeScreenshot: browser-session-details
 - tapOn: "Watch"
 - extendedWaitUntil:
@@ -26,8 +32,13 @@ tags:
 - assertVisible: "Take over"
 - assertNotVisible: "Hand back"
 - tapOn: "Close"
-- tapOn: "Back"
+- runFlow: subflows/thread-back.yaml
+- assertVisible: ".*[0-9]+ connected.*"
 - tapOn: "Bots"
+- runFlow:
+    file: subflows/show-bots.yaml
+    env:
+      ROW: "${output.bot.name}.*"
 - tapOn: "${output.bot.name}.*"
 - extendedWaitUntil:
     visible: ".*127.0.0.1 · Needs you"

@@ -15,30 +15,14 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: new-session.js
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-# A bot made a moment ago can take a while to reach the phone's list.
-- extendedWaitUntil:
-    visible: ${output.bot.name}
-    timeout: 30000
+- runFlow: subflows/bot-list.yaml
 - longPressOn: ${output.bot.name}
 - tapOn: "New session"
 - assertVisible: "Start a new session?"
-# A confirmation has no Cancel button (the system sheet's way, on Android too): a tap outside it closes it.
+# A confirmation has no Cancel button (the system sheet's way, on Android too): a tap outside it closes it. It stands by the
+# bot's row on iPhone, at the bottom on Android.
 - tapOn:
-    point: "50%,45%"
+    point: "50%,60%"
 - assertNotVisible: "Start a new session?"
 - runScript:
     file: new-session.js
@@ -60,9 +44,10 @@ onFlowComplete:
     env:
       STEP: second
 # A group has no agent session of its own (Mark as read closes its menu).
-- extendedWaitUntil:
-    visible: ${output.group.name}
-    timeout: 30000
+- runFlow:
+    file: subflows/show-bots.yaml
+    env:
+      ROW: "${output.group.name}"
 - longPressOn: ${output.group.name}
 - assertVisible: "Edit group"
 - assertNotVisible: "New session"

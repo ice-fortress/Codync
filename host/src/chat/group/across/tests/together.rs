@@ -2,7 +2,8 @@
 //! desk's bot has no agent here: the test says what its turns come to.
 
 use crate::agent::bot::Cmd;
-use crate::chat::calls::context::tests::{bot, hub};
+use crate::api::devices::Caller;
+use crate::chat::calls::context::tests::{bot, folder, hub};
 use crate::chat::group::HISTORY_LINES;
 use crate::chat::group::across::{Op, members, rows};
 use crate::chat::rounds::{self, End};
@@ -16,7 +17,7 @@ use codync_network::{Access, Agent, AgentKind, Connector, Node, Reach, Rule};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 pub(super) const REVIEWER: &str = "reviewer@desk";
@@ -71,8 +72,8 @@ impl Two {
         desk.peers().await.unwrap();
         laptop.peers().await.unwrap();
         let (desk_key, laptop_key) = (desk.id().to_string(), laptop.id().to_string());
-        let desk = host(desk, &laptop_key, &bot("r", "Reviewer", "/tmp"));
-        let laptop = host(laptop, &desk_key, &bot("l", "Lead", "/tmp"));
+        let desk = host(desk, &laptop_key, &bot("r", "Reviewer", "/nowhere"));
+        let laptop = host(laptop, &desk_key, &bot("l", "Lead", "/nowhere"));
         desk.rounds.hold();
         let chat = desk.attach_bot_for_test("r");
         let made = json!({"id": "", "name": "Launch", "kind": "group", "members": ["l"],
@@ -206,6 +207,52 @@ async fn what_it_says_holds_those_who_read_it() {
     two.ends().await;
 }
 
+/// The desk is off, so whoever asks it waits as long as a group may.
+#[tokio::test]
+async fn a_group_waits_briefly_for_a_bot_unknown_here_and_for_nothing_else() {
+    const WAIT: Duration = Duration::from_secs(5);
+    let two = Two::new().await;
+    two.desk.network.slots()[0].node.shutdown().await;
+    let saves = async |method: &str, group: Value| {
+        let asked = Instant::now();
+        let saved = crate::api::dispatch(&two.laptop, &Caller::Local, method, group).await;
+        (saved.map_or_else(|error| error.to_string(), |_| "saved".into()), asked.elapsed())
+    };
+    let makes = async |bot: &str| {
+        let group = json!({"name": "Other", "kind": "group", "members": ["l"], "remoteMembers": [{"id": bot}]});
+        saves("createBot", group).await
+    };
+    let edits = async |bot: &str| saves("updateBot", json!({"id": two.group, "remoteMembers": [{"id": bot}]})).await;
+
+    let (made, took) = makes(REVIEWER).await;
+    assert!(made == "saved" && took < WAIT, "the laptop knows it: {made} after {took:?}");
+    let (made, edited) = tokio::join!(makes("ghost@desk"), edits("ghost@desk"));
+    for (refused, took) in [made, edited] {
+        assert_eq!(refused, "ghost@desk is no Codync bot");
+        assert!(took >= WAIT && took < 2 * WAIT, "the desk may have made it just now: {took:?}");
+    }
+
+    // One the group has stays in it, also when a restart since made the laptop forget the desk's bots.
+    let mut cfg = two.cfg();
+    cfg.remote_members[0].id = "forgotten@desk".into();
+    two.laptop.store.save_bot(&cfg).unwrap();
+    let (edited, took) = edits("forgotten@desk").await;
+    assert!(edited == "saved" && took < WAIT, "{edited} after {took:?}");
+
+    // No answer makes one of these a bot the group can have.
+    let (refused, took) = makes("ghost@dask").await;
+    assert!(refused.contains("no computer called dask") && took < WAIT, "{refused} after {took:?}");
+    own_computers::have_for_test(&two.laptop, &[]);
+    let (refused, took) = makes(REVIEWER).await;
+    assert!(refused.contains("Codync account") && took < WAIT, "{refused} after {took:?}");
+
+    let events = two.laptop.analytics.take_events();
+    let members = events.iter().filter(|event| event["event"] == "group_remote_member");
+    let unknown = members.filter(|event| event["properties"]["what"] == "unknown").count();
+    assert_eq!(unknown, 2, "only the groups the desk was asked for");
+    two.ends().await;
+}
+
 #[tokio::test]
 async fn a_declined_bot_leaves_the_group() {
     let mut two = Two::new().await;
@@ -270,6 +317,23 @@ async fn a_member_keeps_its_place_whatever_a_client_sends() {
 }
 
 #[tokio::test]
+async fn a_group_that_asks_from_two_places_at_once_is_told_once_who_takes_part() {
+    let mut two = Two::new().await;
+    two.presses("allow").await;
+    tokio::join!(
+        members::invited(&two.laptop, &two.group, REVIEWER),
+        members::invited(&two.laptop, &two.group, REVIEWER),
+        members::invited(&two.laptop, &two.group, REVIEWER),
+    );
+    two.shows("Reviewer on desk takes part now.").await;
+    two.settles().await;
+    let said = two.laptop.store.history(&two.group, i64::MAX, 100).unwrap();
+    let told = said.iter().filter(|entry| entry.data.to_string().contains("takes part now")).count();
+    assert_eq!(told, 1);
+    two.ends().await;
+}
+
+#[tokio::test]
 async fn one_whose_computer_left_the_account_leaves_the_group_and_is_told_nothing_more() {
     let two = Two::allowed().await;
     two.says("@Reviewer hi");
@@ -326,8 +390,7 @@ async fn a_member_stays_while_the_cloud_is_only_switched_off_there() {
 #[tokio::test]
 async fn a_bot_that_is_no_group_has_no_members_whatever_a_client_sends() {
     let hub = hub();
-    // A change looks whether its folder is there, and Windows has no /tmp.
-    hub.store.save_bot(&bot("l", "Lead", &std::env::temp_dir().to_string_lossy())).unwrap();
+    hub.store.save_bot(&bot("l", "Lead", &folder())).unwrap();
     let sent = json!([{"id": REVIEWER, "key": "other", "state": "allowed"}]);
     hub.update_bot(&json!({"id": "l", "remoteMembers": sent})).unwrap();
     assert_eq!(hub.store.bot("l").unwrap().unwrap().config.remote_members, []);

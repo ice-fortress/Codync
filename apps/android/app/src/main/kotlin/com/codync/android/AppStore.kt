@@ -25,10 +25,12 @@ class AppStore internal constructor(
     parent: Job,
     /** Saves this computer's latest copy among the account's computers. */
     private val saveComputer: suspend (Computer) -> Unit,
-    /** A chat opened here: the other computers close theirs (one chat is open at a time). */
-    internal val opened: (AppStore) -> Unit,
+    /** A chat of this computer is to open, over the one in front or in its place ([openBot]): the account has the Bots tab. */
+    internal val opened: (AppStore, String, Boolean) -> Unit,
     /** A usage read finished (the account refreshes the Usage widget). */
     internal val usageRead: suspend (AppStore) -> Unit = {},
+    /** A task left its bot's box from here ([dropWork]): the account has the Threads tab, which may show its thread. */
+    internal val dropped: (ThreadReference) -> Unit = {},
 ) {
     internal val interruptedBrowsers = mutableMapOf<String, String>()
     internal val browserGrants = mutableMapOf<String, String>()
@@ -57,7 +59,8 @@ class AppStore internal constructor(
     internal val foregroundState = MutableStateFlow(false)
     internal val setupTerminals = mutableMapOf<String, SetupTerminalSession>()
     internal val appConnections = mutableMapOf<String, AppConnectionSession>()
-    internal var oauthRequestId: String? = null
+    /** Completed, it ends the connector sign-in that waits for its browser as its Cancel would ([endConnectorSignIn]). */
+    internal var signInDeclined: CompletableDeferred<Unit>? = null
     internal val signInCodeAnswer = SignInCodeAnswer()
     internal var voiceBinding: VoiceBinding? = null
     internal var voiceGeneration: Int? = null
@@ -70,10 +73,14 @@ class AppStore internal constructor(
     internal val actions = mutableMapOf<String, Job>()
     /** The agents' order waiting to go to the host (`setUsageOrder`). */
     internal val usageOrders = Channel<List<String>>(Channel.CONFLATED)
+    /** The bots' order waiting to go to the host, with what a refusal does ([reorder]). */
+    internal val rosterOrders = Channel<Pair<List<String>, () -> Unit>>(Channel.CONFLATED)
     /** The bots as the mirror last had them; the state shows them with [pendingSectionMoves] laid over (`withMoves`). */
     internal var mirrorBots: List<Bot> = emptyList()
     /** A page of older threads was asked since launch (`thread_list_moved_on_open`). */
     internal var olderThreadsOpened = false
+    /** When the Bots list last said *No bots yet* of this computer ([listedEmpty]); null again once that is counted as said too early. */
+    internal var listedEmptyAt: Long? = null
     /** Section moves shown but not answered yet, oldest first. */
     internal val pendingSectionMoves = mutableListOf<SectionMove>()
     /** Queued messages taken back here, by the `rev` they had; the state leaves them out until a newer one (`withRemovals`). */
@@ -83,6 +90,8 @@ class AppStore internal constructor(
     internal var rewoundFor: String? = null
     /** The chat a thread is open over ([holdChat]): it loads deeply like the open one; the rest keep a short preview. */
     @Volatile internal var heldChat: String? = null
+    /** The chats on screen: a chat is read only while it is. */
+    internal val chatViews = ViewCounts()
     /** The thread chats composed, and which of them are on screen: a thread is read only while on screen. */
     internal val threadViews = ThreadViews()
     /** Threads seen here that the mirror may still show a white or red dot for: the state leaves the dot out until the
@@ -115,11 +124,13 @@ class AppStore internal constructor(
             savedDrafts = restored.associateBy { it.botId }
             val threads = mirror.threadList()
             mutableState.update {
-                it.copy(drafts = restored.associateBy { draft -> draft.botId }, cachedBotThreadStatus = threads.botThreadStatus, olderThreads = threads.olderThreads)
+                it.copy(drafts = restored.associateBy { draft -> draft.botId }, cachedBotThreadStatus = threads.botThreadStatus, olderThreads = threads.olderThreads,
+                    keptNetworks = mirror.networks())
             }
         }
         draftBook = book
         keepThreadList()
+        keepNetworks()
         contextScope.launch { watchCloudUpdate(state.map { it.cloudUpdateWaitRuns }) { stalled ->
             if (stalled) Analytics.capture(AnalyticsEvent.CloudUpdateStalled)
             mutableState.update { it.copy(cloudUpdateStalled = stalled) }
@@ -136,6 +147,15 @@ class AppStore internal constructor(
             state.map { ThreadListCopy(it.knownBotThreadStatus, it.olderThreads) }
                 .distinctUntilChanged().drop(1).debounce(1_000)
                 .collect { copy -> withContext(Dispatchers.IO) { mirror.saveThreadList(copy) } }
+        }
+    }
+
+    /** Saves the networks the computer is in as they change, for a launch it is away in. */
+    private fun keepNetworks() {
+        val mirror = database ?: return
+        contextScope.launch {
+            state.mapNotNull { it.network?.networks?.map(NetworkInfo::kept) }.distinctUntilChanged()
+                .collect { networks -> withContext(Dispatchers.IO) { mirror.saveNetworks(networks) } }
         }
     }
 
@@ -160,7 +180,7 @@ class AppStore internal constructor(
         job.cancelAndJoin()
         setupTerminals.clear()
         appConnections.clear()
-        oauthRequestId = null
+        signInDeclined = null
         channel?.close(); channel = null
         connectionJob = null; graceJob = null
         actions.clear(); sends.clear(); downloadLocks.clear()
@@ -241,8 +261,11 @@ class AppStore internal constructor(
                 snapshot.bots.fold(older) { o, bot -> o.keep(bot.id, current.bots.firstOrNull { it.id == bot.id }?.work.orEmpty(), bot.work) }
             },
             pending = snapshot.pending, usage = snapshot.usage, screen = screen, mirrorRevision = snapshot.rev, icons = snapshot.icons,
-            historyEnd = if (stranded) current.historyEnd - open else current.historyEnd,
-            selectedBot = current.selectedBot?.takeIf { id -> snapshot.bots.any { it.id == id } }) }
+            historyEnd = if (stranded) current.historyEnd - open else current.historyEnd) }
+        if (listedEmptyEarly(listedEmptyAt, state.value.bots)) {
+            listedEmptyAt = null
+            Analytics.capture(AnalyticsEvent.BotListEmptyEarly)
+        }
         if (voiceBinding != null && snapshot.bots.none { it.id == voiceBinding?.botId && !it.deleted }) endVoice("Voice chat ended because its bot was removed.")
         if (PushPreferences.tasks(application)) {
             val watched = withContext(Dispatchers.IO) { feed.all().filter { !it.finished }.map { it.botId }.toSet() }
@@ -267,14 +290,15 @@ class AppStore internal constructor(
         @Suppress("UNREACHABLE_CODE") error("Unreachable") // The loop only leaves by return; the compiler still wants the block to end in a value.
     } ?: throw waitedTooLong(channel?.state?.value)
 
-    /** Runs [operation] as [key], its error shown; not while loading or while [key] still runs. Whether it started. */
-    internal fun action(key: String, operation: suspend () -> Unit): Boolean {
+    /** Runs [operation] as [key], its error shown ([quiet]: only logged, and one that shows stays); not while loading or while [key] still runs.
+     *  Whether it started. */
+    internal fun action(key: String, quiet: Boolean = false, operation: suspend () -> Unit): Boolean {
         if (state.value.loading || key in state.value.busy) return false
-        mutableState.update { it.copy(busy = it.busy + key, error = null) }
+        mutableState.update { it.copy(busy = it.busy + key, error = it.error.takeIf { quiet }) }
         val job = contextScope.launch(start = CoroutineStart.LAZY) {
             try { operation() }
             catch (error: CancellationException) { throw error }
-            catch (error: Exception) { showError(error) }
+            catch (error: Exception) { if (quiet) android.util.Log.i("Codync", "$key failed: ${error.message}") else showError(error) }
             finally { actions.remove(key); mutableState.update { it.copy(busy = it.busy - key) } }
         }
         actions[key] = job

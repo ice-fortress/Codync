@@ -1,0 +1,6 @@
+# Opens Settings: the first row of the Account sheet, which the avatar in the drawer's bar opens.
+appId: com.pokai.Codync.ios.dev
+---
+- runFlow: open-drawer.yaml
+- tapOn: "Account"
+- tapOn: "Settings"

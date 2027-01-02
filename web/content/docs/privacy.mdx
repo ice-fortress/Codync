@@ -2,10 +2,11 @@ Codync keeps your work on your computer. The phone and desktop apps are windows 
 
 ## What stays on your computer
 
-- **Bots, conversations, routines and memory** are kept by the host in `~/.codync` on your computer. Your phone keeps a cache so the app opens quickly.
+- **Bots, conversations, routines and memory** are kept by the host in `~/.codync` on your computer. Your phone keeps a cache so the app opens quickly. The steps in the apps show the start of what a tool was given and what it returned. When there is more, the full text (at most 100,000 bytes of it) stays on the computer, without the lines in which Codync recognizes a key, a token or a password, and is deleted after as many days as [old threads](/docs/conversations#old-threads) are.
 - **Agents run with their own logins.** Claude Code, Codex and the other agents use the sign-ins you set up on the computer. Your prompts go from the agent to its provider, as they would without Codync.
 - **Secrets are encrypted.** Connector credentials, voice API keys and other keys you enter in Codync are stored encrypted on the computer. The encryption key is held by the system's credential store (Keychain on macOS, Secret Service on Linux, Credential Manager on Windows). They're never sent to Codync's cloud. Codync Cloud computers work differently: see [Codync Cloud](#codync-cloud) below.
 - **Usage limits are read on your computer,** and only for the agents your bots run and the ones you turn on in the Usage screen. An agent you don't use is never started, and its saved sign-in is never read. Claude Code uses its usage command and status line, and the Codex CLI a read-only current-account query; each account you added to either as a login profile is read the same way. oh-my-pi, Amp, Hermes Agent, Auggie, Kilo, Kiro, Kimi, OpenCode, Mistral Vibe and Junie report through their own command, a local database or an IDE file. GitHub Copilot (`account.getQuota`) and Grok Build (`x.ai/billing`) are read by starting the agent's own server on your computer, which asks its provider with the agent's login; the host never handles that login. Antigravity is read by its own `agy usage` command or the `/usage` command of its server, which ask Google with its login. For an Antigravity account you added as a login profile, the host copies that account's saved sign-in into a private folder in `~/.codync` for the moment `agy usage` runs, and deletes it right after; it doesn't read, log or send it. None of these starts a conversation or model turn. Cursor is the exception. It has no such report, so the host reads the sign-in Cursor saved and asks Cursor's dashboard service for unified-plan usage, or cursor.com for a legacy-plan summary. That token is not logged, and Codync does not call any other provider's API with an agent's login. To read Claude Code's limits, `codync-host install` routes its status line through `codync-host statusline`; a status line you already had keeps working and is restored when you uninstall.
+- **A group's messages stay on one computer.** A [group with bots of several computers](/docs/groups#bots-on-your-other-computers) is kept on the computer you made it on. The others read it from there, encrypted end to end, and save none of it. A bot's computer keeps what that bot was asked and answered.
 - **Other computers' bots leave a record.** When you let a bot from one of your computers work on another ([other computers](/docs/other-computers)), the computer it works on keeps what each grant was used for (time, computer, bot, file or command, outcome) for 30 days. It isn't sent anywhere. Files and screenshots the bot reads there travel to its home computer over your network's encrypted connection, and reach the agent's provider like anything else the agent reads.
 
 ## Codync Cloud
@@ -54,7 +55,7 @@ On the iPhone, a bot can notify you when it needs you, when it's done, or when i
 - Live Activities on the Lock Screen and in the Dynamic Island get only the bot's status from the computer, never message text.
 - No notification is sent while the iPhone app is connected to the computer. Muted and hidden bots don't notify.
 
-To turn notifications off on an iPhone, tap the filter button at the top right of the Bots tab, choose **Manage computers**, and set **Push notifications** to **Off** on that computer. Each bot's settings have their own notification options. See [Notifications](/docs/conversations#notifications).
+To turn notifications off on a phone, tap your picture at the top of the [bot list](/docs/getting-started#around-the-phone-app), choose **Computers**, and set **Push notifications** to **Off** on that computer. Each bot's settings have their own notification options. See [Notifications](/docs/conversations#notifications).
 
 ## Voice
 
@@ -90,7 +91,7 @@ Analytics are never sold, never used for ads and never used to track you across 
 
 Each phone and each computer has its own switch, **Share usage analytics**. Turning it off stops sending right away and drops anything not sent yet.
 
-- **iPhone:** the **Settings** tab, **Share usage analytics**.
+- **iPhone and Android:** tap your picture at the top of the [bot list](/docs/getting-started#around-the-phone-app), then **Settings**: **Share usage analytics**.
 - **Desktop app:** **Settings → General**, under **Privacy**. This switch belongs to the computer's host, so it also covers the terminal UI on that computer.
 - **Terminal UI:** press `^k` and choose **Share usage analytics**.
 - **Windows installer:** it asks whether to share usage analytics from the computer (not when Codync updates itself). **No** turns off the same switch the desktop app shows.
@@ -100,15 +101,15 @@ The info button next to the switch (**About usage analytics** in the terminal UI
 
 ## Removing your data
 
-Delete a bot to remove its conversation. To remove everything from a computer, see "Uninstalling" in [Updates](/docs/updates). On the iPhone, **Start over** on the **Settings** tab signs out and forgets every computer; your computers keep their bots and chats. Deleting the iPhone app removes its cache.
+Delete a bot to remove its conversation. To remove everything from a computer, see "Uninstalling" in [Updates](/docs/updates). On the phone, **Start over** at the end of **Settings** signs out and forgets every computer; your computers keep their bots and chats. Deleting the iPhone app removes its cache.
 
 ## Rating invitations
 
 Codync may invite you to rate it when you've sent your fifth message from your iPhone or Android phone. It
 does not ask when you open the app, and voice calls don't count.
 Invitations are at least 120 days apart, with at most two requests in a year. Apple (on Android, Google Play) decides
-whether to show its rating window. You can also choose **Rate on the App Store** (on Android, **Rate on Google Play**) on the
-**Settings** tab at any time. **Report an issue** opens a separate feedback link,
+whether to show its rating window. You can also choose **Rate on the App Store** (on Android, **Rate on Google Play**) in
+**Settings** at any time. **Report an issue** opens a separate feedback link,
 regardless of whether you choose to rate the app.
 
 The timing history stays on your phone. If **Share usage analytics** is on, Codync records

@@ -1,6 +1,7 @@
 //! A workflow belongs to the computer. The file contains no local authority.
 //! An approval is for the exact bytes read from one location.
 pub(crate) mod location;
+pub(crate) mod project;
 use super::{graph::BotState, model::Graph, script};
 use crate::opened;
 use anyhow::{Context as _, Result, ensure};
@@ -12,6 +13,9 @@ use std::io::{Read as _, Write as _};
 use std::path::Path;
 
 pub(crate) const TABLES: &str = "
+CREATE TEMP TABLE IF NOT EXISTS workflow_drafts(id TEXT PRIMARY KEY, ticket TEXT NOT NULL, digest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS workflow_references(
+    workflow_id TEXT PRIMARY KEY,root TEXT NOT NULL,file TEXT NOT NULL,layout TEXT NOT NULL,UNIQUE(root,file));
 CREATE TABLE IF NOT EXISTS workflow_upgrades(workflow_id TEXT PRIMARY KEY,problem TEXT);
 CREATE TABLE IF NOT EXISTS workflow_files(
     workflow_id TEXT PRIMARY KEY, digest TEXT NOT NULL);
@@ -36,10 +40,14 @@ struct Canvas {
 }
 
 fn projected(script: &str, graph: &Graph) -> Option<Graph> {
-    let prepare = |source: &str| script::prepare(source, graph, "", &|_| BotState::Ok).ok().map(|v| v.graph);
+    let prepare = |source: &str| {
+        script::prepare(crate::workflows::executor::known_harness, source, graph, "", &|_| BotState::Ok)
+            .ok()
+            .map(|v| v.graph)
+    };
     prepare(script).or_else(|| {
         // The previous file format projects its canvas from the old call syntax.
-        let converted = script::upgrade::convert(script).ok()?;
+        let converted = script::upgrade::convert(crate::workflows::executor::known_harness, script).ok()?;
         (converted != script).then(|| prepare(&converted)).flatten()
     })
 }
@@ -135,7 +143,7 @@ fn bytes(dir: &Dir, file: &str) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-fn approved(tx: &Transaction<'_>, id: &str) -> Result<Option<String>> {
+pub(super) fn approved(tx: &Transaction<'_>, id: &str) -> Result<Option<String>> {
     Ok(tx.query_row("SELECT digest FROM workflow_files WHERE workflow_id=?1", [id], |r| r.get(0)).optional()?)
 }
 
@@ -146,6 +154,9 @@ fn verify(dir: &Dir, file: &str, digest: &str) -> Result<Vec<u8>> {
 }
 
 pub(super) fn read(tx: &Transaction<'_>, id: &str) -> Result<Definition> {
+    if let Some(reference) = project::find(tx, id)? {
+        return reference.read(tx, id);
+    }
     let digest = approved(tx, id)?.context("Workflow migration needs attention")?;
     location::settle(tx, id)?;
     let dir = location::directory(tx, id)?;
@@ -219,6 +230,9 @@ fn recover(private: &Dir, dir: &Dir, file: &str, approved: &str) -> Result<()> {
 }
 
 pub(super) fn write(tx: &Transaction<'_>, id: &str, definition: &Definition) -> Result<()> {
+    if let Some(reference) = project::find(tx, id)? {
+        return reference.save(tx, id, definition);
+    }
     let data = definition.encode()?;
     let digest = digest_of(&data);
     let file = name(id)?;
@@ -256,6 +270,10 @@ pub(super) fn write(tx: &Transaction<'_>, id: &str, definition: &Definition) -> 
 }
 
 pub(super) fn retire(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    if tx.execute("DELETE FROM workflow_references WHERE workflow_id=?1", [id])? != 0 {
+        tx.execute("DELETE FROM workflow_files WHERE workflow_id=?1", [id])?;
+        return Ok(());
+    }
     if let Some(digest) = approved(tx, id)? {
         // A missing project may return later. Forget its link, never schedule a
         // deletion there unless the approved file was present at removal.
@@ -337,6 +355,9 @@ fn cleanup_one(tx: &Transaction<'_>, id: &str) -> Result<()> {
 
 /// Inspect without trusting the canvas comment as executable code. The parser decides the steps.
 pub(super) fn candidate(tx: &Transaction<'_>, id: &str) -> Result<(String, Graph, String)> {
+    if let Some(reference) = project::find(tx, id)? {
+        return reference.candidate(tx, id);
+    }
     let old = approved(tx, id)?.context("Workflow not found")?;
     location::settle(tx, id)?;
     let dir = location::directory(tx, id)?;

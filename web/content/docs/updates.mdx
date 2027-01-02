@@ -15,14 +15,15 @@ Both offer the same controls:
 
 | Control | What it does |
 | --- | --- |
-| **Check for updates** | Checks now. When a release is found, the button reads **Update to** and the version; choose it to download. When you already have the newest version, a dialog says so. |
-| **Restart to update** | Appears once the release is downloaded. Restarts Codync into the new version. |
+| **Check for updates** | Checks now and downloads a newer release if there is one; the button shows the progress. When you already have the newest version, a dialog says so. |
+| **Update to** and the version | Takes its place when a release was found but isn't downloaded: automatic download is off, the download failed, or that version didn't install before. Downloads it. |
+| **Restart to update** | Appears once the release is ready to install; a Mac first checks the download, which takes some seconds. Restarts Codync into the new version. |
 | **Automatically check for updates** | The daily check. |
 | **Automatically download and install** | Downloads releases on its own and installs them when Codync is idle. |
 
-While a release is available, an **Update** button also appears in the chat window's sidebar. One click downloads it (a ring shows the progress, and Codync stays usable) and restarts into it.
+While a release is available, an **Update** button also appears in the bar of icons at the left of the window, above **Settings**. One click downloads it (a ring shows the progress, and Codync stays usable) and restarts into it.
 
-A finished download never quits the app by itself. Automatic installation waits until no Codync window is in front, you haven't used the keyboard or mouse for ten minutes, and the restart would interrupt no bot ([what an update waits for](#what-an-update-waits-for)). A downloaded update also installs when you quit Codync. On macOS and Windows, quitting the app also stops its bundled host ([Quitting Codync stops it](/docs/troubleshooting#quitting-codync-stops-it)).
+A finished download never quits the app by itself. Automatic installation waits until no Codync window is in front, you haven't used the keyboard or mouse for ten minutes, and the restart would interrupt no bot ([what an update waits for](#what-an-update-waits-for)). An update that's ready also installs when you quit Codync. On macOS and Windows, quitting the app also stops its bundled host ([Quitting Codync stops it](/docs/troubleshooting#quitting-codync-stops-it)).
 
 The exception is **Update now** chosen for this computer on another device (see [below](#when-the-phone-and-computer-versions-dont-match)): the app then downloads the release, even with automatic download off, and restarts into it in the background as soon as that interrupts no bot, without waiting for you to step away.
 
@@ -30,14 +31,15 @@ On macOS and Windows, updating the app also updates this computer's host: the ap
 
 ## What an update waits for
 
-On macOS and Linux, a bot's agent keeps running while Codync restarts: a bot that's working keeps working, in a [group chat](/docs/groups) too, and the new version carries on with its reply. An update doesn't wait for it.
+On macOS and Linux, a bot's agent keeps running while Codync restarts: a bot or thread that's working keeps working, in a [group chat](/docs/groups) too, and the new version carries on with its reply. So does one that went on by itself, for example when a command it left running in the background ended. An update doesn't wait for it.
 
 It waits only for work the restart would interrupt:
 
 - A step of a [workflow](/docs/workflows).
 - A [plan thread](/docs/conversations#plan-threads) that's working.
 - A thread that waits for your answer or for a sign-in. One that waits for a usage limit to reset holds an update up too, though it would go on afterwards.
-- A reply the agent starts by itself, for example when a command it left running in the background ends, or while it [keeps working towards a goal](/docs/conversations#approval-cards).
+- A bot whose agent [asks something before it starts](/docs/conversations#when-an-agent-asks-before-it-starts) on your message, until you answer.
+- Kilo or DeepSeek Harness while it [keeps working towards a goal](/docs/conversations#approval-cards) by itself.
 - A bot whose [network is limited](/docs/bots#sandbox), and on Linux a bot or thread in the **Codync sandbox**, while it works.
 - An install or a sign-in that's running.
 
@@ -47,7 +49,7 @@ When you ask for an update meanwhile, Codync says which bot or thread is in the 
 
 An update doesn't wait for what a bot left running in the background between replies, such as a long command. Where a restart would interrupt the bot's replies, it stops that work too.
 
-On macOS and Windows, **Restart to update** and the sidebar's **Update** button don't wait: you chose the moment, so they restart Codync even when that interrupts such work.
+On macOS and Windows, **Restart to update** and the **Update** button above **Settings** don't wait: you chose the moment, so they restart Codync even when that interrupts such work.
 
 ## The host on its own
 
@@ -70,7 +72,7 @@ A manual update won't interrupt a bot's work unless you add `--force`: it waits 
 
 ## A computer's version and its update
 
-On the iPhone, tap the filter button at the top right of the Bots tab, choose **Manage computers**, and look at **Codync** at the bottom of the computer's card. It shows the version that computer runs, and says **Up to date** or which newer version is available. On a Mac or Linux computer that runs Codync 2.56.0 or later it also says **Bots and threads won't be interrupted**: a bot that's working keeps going while the computer restarts, and the update waits for the few kinds of work that wouldn't ([what an update waits for](#what-an-update-waits-for)). Tap **Update** to have the computer download it and restart into it, usually within a few minutes; the row says it's updating until the computer is back. While it restarts, the computer reads **Updating…** instead of offline, and its card doesn't ask for access. It's the same update as **Update now** on the notice [below](#when-the-phone-and-computer-versions-dont-match), with the same rules: a computer doesn't update while that would interrupt a bot, and a Mac or Windows computer updates this way while the Codync app is open on it. When the computer can't be updated from your phone, the row says how to do it there.
+On the phone, tap your picture at the top of the [bot list](/docs/getting-started#around-the-phone-app), choose **Computers**, and look at **Codync** at the bottom of the computer's card. It shows the version that computer runs, and says **Up to date** or which newer version is available. On a Mac or Linux computer that runs Codync 2.56.0 or later it also says **Bots and threads won't be interrupted**: a bot that's working keeps going while the computer restarts, and the update waits for the few kinds of work that wouldn't ([what an update waits for](#what-an-update-waits-for)). Tap **Update** to have the computer download it and restart into it, usually within a few minutes; the row says it's updating until the computer is back. While it restarts, the computer reads **Updating…** instead of offline, and its card doesn't ask for access. It's the same update as **Update now** on the notice [below](#when-the-phone-and-computer-versions-dont-match), with the same rules: a computer doesn't update while that would interrupt a bot, and a Mac or Windows computer updates this way while the Codync app is open on it. When the computer can't be updated from your phone, the row says how to do it there.
 
 A Windows computer shows only its version there, with **Update** only when this app needs a newer Codync; otherwise it updates with its desktop app. A host installed with Homebrew also shows only its version: update it with `brew` ([above](#the-host-on-its-own)).
 
@@ -78,7 +80,7 @@ A Windows computer shows only its version there, with **Update** only when this 
 
 ## The iPhone app
 
-The iPhone app updates through the App Store. Every iPhone release goes through Apple's App Review first, so the App Store version can be a day or more behind the desktop app and the host. When a newer version is out, a card at the top of the bot list tells you which version is available, with an **Update** button that opens the App Store. You can dismiss it.
+The iPhone app updates through the App Store. Every iPhone release goes through Apple's App Review first, so the App Store version can be a day or more behind the desktop app and the host. When a newer version is out, a card under the title of the chat you're in, and at the top of the bot list, tells you which version is available, with an **Update** button that opens the App Store. You can dismiss it.
 
 Your computer accounts for the review delay: a computer update that needs a newer phone app isn't offered to computers until the App Store has the iPhone version and Google Play has the Android version.
 
@@ -88,7 +90,7 @@ When a release brings something important, the iPhone and Android apps, the desk
 
 ## When the phone and computer versions don't match
 
-Each side knows the oldest version of the other side it still works with. When one side is too old, you see a notice above that computer's bots and in place of the message box, and the computer's status reads **Needs update**. Your chats stay safe on the computer, and drafts are kept. The notice names the app or computer that needs updating and the minimum version it needs. A cloud computer updates itself: its status reads **Updating…**, and the app reconnects when it finishes. Once the older side is updated, the notice goes away on its own.
+Each side knows the oldest version of the other side it still works with. When one side is too old, you see a notice above that computer's bots and in place of the message box, and the computer's status reads **Needs update**. On iPhone and Android the notice also stands under the title of a chat on another computer. Your chats stay safe on the computer, and drafts are kept. The notice names the app or computer that needs updating and the minimum version it needs. A cloud computer updates itself: its status reads **Updating…**, and the app reconnects when it finishes. Once the older side is updated, the notice goes away on its own.
 
 | Notice | What to do |
 | --- | --- |
@@ -101,6 +103,16 @@ In the terminal UI, the status line shows **Needs update** with the reason, and 
 Version 2.58.1 made the [end-to-end encryption](/docs/remote-access#end-to-end-encryption) between your phone and your computer post-quantum and dropped the older kind. Apps and computers from before 2.58.1 can't connect to newer ones at all, so a phone can't offer **Update now** for a computer that's still older: update Codync on that computer itself (it usually updates on its own), and update the phone app from the App Store or Google Play. Your pairings stay; nothing needs to be paired again.
 
 ## If an update fails
+
+Codync says so when an update didn't install and it's still on the old version: in a dialog with **Try again** when you chose the update, otherwise when you point at the **Update** button above **Settings**, and in **Settings → Updates**. On Windows and Linux this can come up to two minutes after you open Codync again, since the installer may still be working. If Codync closed and opened again on the old version, it no longer installs that update by itself: choose **Update** when it suits you. The next version installs as usual. On a Mac there's one exception: an update that was cut off as Codync quit, which can happen when the Mac shuts down, is tried again by itself.
+
+If it asks you to move Codync to the **Applications** folder, you opened it from the disk image or from Downloads, where a Mac app can't replace itself. Quit Codync, drag it to **Applications**, open it there and update again.
+
+The version you update from does the work, so Codync 2.67.0 and older says none of this. It opens again on the old version without a message: choose **Check for updates** to try again. Opened from the disk image or from Downloads, it stays on **Restarting…**: quit it, drag it to **Applications** and open it there.
+
+When a check or download you started fails, for example because you're offline, only **Settings → Updates** shows the error. Choose **Retry** there.
+
+If trying again doesn't help:
 
 1. Quit Codync completely (on macOS, **Codync → Quit Codync**, not just the window's close button) and open it again. A downloaded update may finish installing when the old app exits. Check the version in **Settings → Updates**.
 2. If it still fails, reinstall the app from the [latest release](https://github.com/leepokai/Codync/releases/latest) and keep your data.
@@ -131,4 +143,4 @@ To erase everything from the desktop app in one step, choose **Reset everything*
 
 ### On the iPhone
 
-In **Manage computers** (tap the filter button at the top right of the Bots tab), remove a computer. On the **Settings** tab, choose **Start over** to sign out and forget every computer. Deleting the app removes its cache. Your computers keep their bots and chats either way.
+Tap your picture at the top of the [bot list](/docs/getting-started#around-the-phone-app). In **Computers**, remove a computer. In **Settings**, choose **Start over** to sign out and forget every computer. Deleting the app removes its cache. Your computers keep their bots and chats either way.

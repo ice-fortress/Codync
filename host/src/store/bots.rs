@@ -197,6 +197,7 @@ impl Store {
         let c = db.transaction()?;
         let rev = next_rev(&c)?;
         c.execute("UPDATE bots SET rev = ?2, deleted = 1, session_id = NULL WHERE id = ?1", params![id, rev])?;
+        c.execute("DELETE FROM native_workflow_runs WHERE bot_id=?1", [id])?;
         c.execute("DELETE FROM entries WHERE bot_id = ?1", [id])?;
         // A plan thread's plans (`chat::plan`).
         c.execute("DELETE FROM plans WHERE thread = ?1", [id])?;
@@ -293,9 +294,10 @@ mod tests {
     #[test]
     fn a_delete_that_fails_changes_nothing() {
         let s = temp_store();
-        let cfg: BotConfig =
-            serde_json::from_value(serde_json::json!({"id": "b1", "name": "b1", "backend": "claude", "cwd": "/tmp"}))
-                .unwrap();
+        let cfg: BotConfig = serde_json::from_value(
+            serde_json::json!({"id": "b1", "name": "b1", "backend": "claude", "cwd": "/nowhere"}),
+        )
+        .unwrap();
         s.save_bot(&cfg).unwrap();
         s.insert_entry(&Lane::main("b1"), EntryKind::Agent, 3, &serde_json::json!({"text": "hi", "final": true}))
             .unwrap();
@@ -331,7 +333,7 @@ mod tests {
     }
 
     fn thread(id: &str, of: &str) -> BotConfig {
-        serde_json::from_value(serde_json::json!({"id": id, "name": id, "backend": "claude", "cwd": "/tmp",
+        serde_json::from_value(serde_json::json!({"id": id, "name": id, "backend": "claude", "cwd": "/nowhere",
             "threadOf": of, "plan": true}))
         .unwrap()
     }
@@ -367,7 +369,7 @@ mod tests {
     }
 
     /// Issue #1117: one of these read every entry, under the lock all else waits for, and took a host on a busy disk
-    /// down for minutes. The sign-in cards of a bot are read as each of its turns ends.
+    /// down for minutes.
     #[test]
     fn what_waits_on_the_user_is_found_without_reading_the_chats() {
         let s = temp_store();
@@ -387,12 +389,12 @@ mod tests {
         let ids = |found: Result<Vec<Entry>>| found.unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>();
         let work = || {
             assert_eq!(ids(s.pending_sign_ins("claude")), [sign_in.as_str()]);
-            assert_eq!(ids(s.pending_sign_ins_of("b1")), [sign_in.as_str()]);
+            assert_eq!(ids(s.every_pending_sign_in()), [sign_in.as_str()]);
             assert_eq!(ids(s.requests_waiting_since_before(i64::MAX)), [secret.as_str()]);
             assert_eq!(ids(s.open_cards("b1", "t")), [open.as_str()]);
             [
                 steps(&s, |s| drop(s.pending_sign_ins("claude").unwrap())),
-                steps(&s, |s| drop(s.pending_sign_ins_of("b1").unwrap())),
+                steps(&s, |s| drop(s.every_pending_sign_in().unwrap())),
                 steps(&s, |s| drop(s.requests_waiting_since_before(i64::MAX).unwrap())),
                 steps(&s, |s| drop(s.open_cards("b1", "t").unwrap())),
             ]
@@ -402,7 +404,7 @@ mod tests {
             add(EntryKind::Agent, serde_json::json!({"text": "read", "final": true}));
             add(EntryKind::Notice, serde_json::json!({"text": "done"}));
         }
-        assert_eq!(work(), before, "sign-ins, a bot's sign-ins, requests, a thread's cards");
+        assert_eq!(work(), before, "an agent's sign-ins, every sign-in, requests, a thread's cards");
     }
 
     #[test]
@@ -431,7 +433,7 @@ mod tests {
             backend: "claude".into(),
             command: None,
             login_profile: None,
-            cwd: "/tmp".into(),
+            cwd: "/nowhere".into(),
             mode: None,
             model: None,
             model_options: std::collections::BTreeMap::new(),

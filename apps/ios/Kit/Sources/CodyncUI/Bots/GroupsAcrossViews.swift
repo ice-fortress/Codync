@@ -10,19 +10,30 @@ struct OnComputer: View {
     }
 }
 
-/// Over the bots of a computer that a group can take in: its name, and who else reads the group then.
+/// The row over the bots of a computer that a group can take in: its name, who else reads the group where it is a `cloud`
+/// one, and a note.
 struct CandidatesHeading: View {
     let computer: String
-    let bots: [GroupCandidate]
+    let cloud: Bool
+    /// What there is to say while the computer is `away`. Its room is kept all along, over the name, so that no row moves
+    /// when the computer goes or comes back.
+    var note: String?
+    var away = false
 
     var body: some View {
-        Text(verbatim: computer).font(.footnote.weight(.medium)).foregroundStyle(Palette.secondary).lineLimit(1)
-        if bots.contains(where: \.cloud) {
-            Text(L10n.tr("A cloud computer: its provider can read what is said in the group."))
-                .font(.caption)
-                .foregroundStyle(Palette.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            if let note, !away { Text(note).font(.caption).hidden() }
+            Text(verbatim: computer).font(.footnote.weight(.medium)).foregroundStyle(Palette.secondary).lineLimit(1)
+            if cloud {
+                Text(L10n.tr("A cloud computer: its provider can read what is said in the group."))
+                    .font(.caption)
+                    .foregroundStyle(Palette.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let note, away { Text(note).font(.caption).foregroundStyle(Palette.tertiary) }
         }
+        .listRowSeparator(.hidden, edges: .bottom)
+        .listRowInsets(.bottom, 0)
     }
 }
 
@@ -38,13 +49,11 @@ struct MemberRow<Trailing: View>: View {
             CharacterAvatar(bot: bot, size: 32, animated: false)
             VStack(alignment: .leading, spacing: Space.s2) {
                 Text(bot.name).foregroundStyle(dimmed ? Palette.secondary : Palette.text).lineLimit(1)
-                if let line { Text(line).font(.caption).foregroundStyle(Palette.secondary).lineLimit(1) }
+                if let line { Text(line).font(.caption).foregroundStyle(Palette.secondary) }
             }
             Spacer(minLength: 0)
             trailing
         }
-        .frame(minHeight: 48)
-        .contentShape(Rectangle())
     }
 }
 
@@ -69,35 +78,26 @@ private struct GroupElsewhereView: View {
     var body: some View {
         VStack(spacing: 0) {
             ModalHeader("Group chat")
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s32) {
-                    VStack(spacing: Space.s10) {
-                        GroupAvatar(members: model.members(of: group), size: 84)
-                        Text(group.name).font(.title2.weight(.semibold)).foregroundStyle(Palette.text).multilineTextAlignment(.center)
-                        Text(L10n.fill(L10n.tr("This group is on {computer}: change it there."), ["computer": owner.computer]))
-                            .font(.subheadline)
-                            .foregroundStyle(Palette.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(L10n.tr("Members"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Palette.secondary)
-                            .padding(.bottom, Space.s4)
-                        ForEach(group.members.compactMap(model.bot)) { MemberRow(bot: $0) {} }
-                        ForEach(group.remoteMembers) { MemberRow(bot: $0.bot.face, line: $0.line()) {} }
-                    }
+            GroupPage(faces: model.members(of: group)) {
+                Section {
+                    Text(group.name).foregroundStyle(Palette.text)
+                    Text(L10n.fill(L10n.tr("This group is on {computer}: change it there."), ["computer": owner.computer]))
+                        .font(.subheadline)
+                        .foregroundStyle(Palette.secondary)
+                }
+                Section {
+                    ForEach(group.members.compactMap(model.bot)) { MemberRow(bot: $0) {} }
+                    ForEach(group.remoteMembers) { MemberRow(bot: $0.bot.face, line: $0.line()) {} }
+                } header: {
+                    SectionHeading("Members")
+                }
+                .listRowInsets(.vertical, Space.s10)
+                Section {
                     Button(L10n.tr("Delete group chat"), role: .destructive) { confirmDelete = group }
                         .foregroundStyle(Palette.danger)
-                        .buttonStyle(PressScale())
                 }
-                .padding(.horizontal, Space.s20)
-                .padding(.top, Space.s8)
-                .padding(.bottom, Space.s24)
             }
         }
-        .background(Palette.background)
         .deleteBotConfirmation($confirmDelete) { dismiss() }
     }
 }

@@ -12,7 +12,9 @@ its old offline entry may need removing. Signing in with Apple, Google or GitHub
 this state only when they reach the same Codync account.
 
 Desktop and iOS show one section per selected computer, or no computer headings when
-only one is selected. Drag a section heading to reorder it. Desktop also supports
+only one is selected. On the phones what is pinned on any of them stands over those sections in one of its own
+([the bot list](../design/ui-conventions/phone-bot-list.md)); a pinned bot still moves only among its own
+computer's. Drag a section heading to reorder it. Desktop also supports
 Alt+Up/Down on the heading; iOS exposes Move up/down accessibility actions.
 Filtering, folding and ordering are device-local preferences. The iPhone and each
 desktop installation keep their own order, even when signed in to the same account.
@@ -95,22 +97,21 @@ they return.
 `hello.autoOrder`, kept in the host's `kv`; apps connected when it's switched hear an `autoOrder` event, so every device's choice shows it): while on, a message the roster preview shows (the
 user's, or an agent's finished reply, so conversations and routine runs alike) gives its chat a
 position above every other bot (`Hub::order_on_message`). Clients sort as before, so the bot rises to
-the top of its band and section. Dragging still works; the bot's next message moves it again. The phones and
+the top of its band and section; on the phones at the list's next opening, since an open one
+[keeps its rows in place](../design/ui-conventions/phone-navigation.md#the-drawer). Dragging still works; the bot's next message moves it again. The phones and
 the desktop app show it as **Sort by last active** in the Bots list's filter menu (one choice for the computers shown, on the
 phones only while a shown online computer has `hello.autoOrder`), the TUI in the command palette.
 
 A bot or group chat can be in one section, a name the user picks (`section`, set with `updateBot`;
 `renameSection` renames, merges into another section's name, or removes one; `host/src/hub/sections.rs`).
 The host trims the name, treats an empty one as none, and refuses one over 40 characters or with a
-control character. The roster shows the lead and pinned rows first, then each section under its header
+control character. The roster shows pinned rows first, then each section under its header
 in device-local order, initially sorted by name (the way the device's language sorts; the terminal UI sets case and accents aside but
 has no per-language rules, so Swedish "å" sorts as "a" there), then rows in no section (under a "Bots"
-label when there are sections); inside a section rows keep the order above. A section exists while
+label when there are sections, on the phones also right under pinned rows); inside a section rows keep the order above. A section exists while
 a bot is in it. A bot's menu has Move to section and a section header's menu has Rename section and
 Remove section, offered on the desktop, iPhone and Android once the host's `hello` came (their `minHost` is 2.58.1, past 2.32.0); the apps show the change at once and put
-it back when the host refuses it. The lead stays on top, outside sections, and its menus offer no
-Move to section. A
-pinned bot keeps its section and shows in it again once unpinned; hidden bots keep
+it back when the host refuses it. A pinned bot keeps its section and shows in it again once unpinned; hidden bots keep
 theirs, listed last under their own Hidden heading, where they don't move and can't be pinned or moved to a section
 until they return ([UI conventions](../design/ui-conventions.md)). Each device folds sections for itself, by name: renaming or removing a folded section on
 this device takes its fold along (a merge folds the section it joins; an unfolded section changes
@@ -125,8 +126,11 @@ nothing), while a rename made on another device arrives unfolded.
   same section: dropped among others (another section, a computer it can't join), it goes first or last
   of its own. The drop saves the order (`BotListView.moveLines` → `MergedRoster.dropping` →
   `AccountStore.reorder`). Dragging a section heading or the Bots label moves that whole group within its computer; each device keeps this order.
-  VoiceOver: Move up / Move down. SwiftUI's own drag and drop can't do this:
+  VoiceOver: Move up / Move down, past the row that shows next to it (`MergedRoster.moving`). SwiftUI's own drag and drop can't do this:
   with a context menu on the row, a drag never starts on iPhone.
+- **Android:** touch and hold a row, then drag it, or TalkBack's Move up / Move down (`RosterReorder` in `BotListView.kt`), among the
+  same bots as on iPhone. The new order shows at once, until the computer has it or didn't take it. One order is on its way at a
+  time; of the moves made meanwhile the last goes out next (`AppStore.reorder`).
 - **Desktop:** drag a row, or Alt+Up/Down on the selected bot (macOS, Linux, Windows); with Group by computer off, among every shown computer's bots ([one list across computers](#one-list-across-computers)). Drag section headings or the Bots label to move whole groups; Alt+Up/Down on a focused heading does the same.
 - **Terminal UI:** `J` / `K` move the selected bot down / up. `w` moves it to a section (empty takes
   it out), `W` renames its section (empty removes it), `z` or a click on a section's label folds or
@@ -137,4 +141,5 @@ Only the user files bots: one that manages the team can't set a section (`sectio
 `host/src/chat/manage.rs`). In each device's section order a renamed section keeps its place, and one merged into
 another takes the other's. One function per client turns the sorted list into its lines, headings and the "Bots"
 label included: `rosterLines` in the desktop's `lib/roster-sections.ts` and in Android's `RosterSections.kt`,
-`RosterSection.lines` on the iPhone, `roster_lines` in the terminal UI's `app/roster.rs`.
+`RosterSection.lines` on the iPhone, `roster_lines` in the terminal UI's `app/roster.rs`. The phones put what is pinned
+above those lines: `lines` in `BotListView.swift`, `listLines` in Android's `RosterList.kt`.

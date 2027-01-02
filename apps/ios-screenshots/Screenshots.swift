@@ -3,7 +3,7 @@ import XCTest
 /// The pictures of the app's main screens (docs/guides/ui-screenshots.md#adding-a-screen).
 @MainActor
 final class Screenshots: XCTestCase {
-    /// Each opened from the roster, as the app starts, the way a person gets there.
+    /// Each opened from the bot list unless it says otherwise (`atHand`), the way a person gets there.
     private static let screens: [Screen] = [
         .page("bots", shows: "Ship room on *"),
         .screen("roster-menu", .hold("Relay, *"), shows: "Make lead agent"),
@@ -17,15 +17,16 @@ final class Screenshots: XCTestCase {
         // It opens with an avatar picked at random.
         .screen("new-bot", .then, "New bot", "pebble shape", "Blue", shows: "Name your bot"),
         .page("new-group", "New", "New group chat", shows: "Create"),
+        .page("new-group-picked", .then, "Pacer", "Tester", shows: "The group works only while MacBook Pro is on and awake."),
+        .page("new-group-offline", "New", "New group chat", .below("Builder"), shows: "Connect build-box to create the group."),
         .screen("computers-menu", "Computers, *", shows: "Manage computers"),
         .page("computers", .then, "Manage computers", shows: "MCP access"),
-        .page("network", .then, "Network*", shows: "Who may message bots here"),
-        .screen("computer-menu", "Computers, *", "Manage computers", .hold("MacBook Pro"), shows: "Rename…"),
+        .screen("computer-menu", .then, .hold("MacBook Pro"), shows: "Rename…"),
         .screen("computer-rename", .then, "Rename…", shows: "Computer name"),
         .page("computer-voice", "Computers, *", "Manage computers", "Voice chat", shows: "Reading speed"),
         .page("computer-mcp", "Computers, *", "Manage computers", "MCP access*", shows: "Revoke access"),
         .page("pair", "Computers, *", "Manage computers", "Pair a computer", shows: "Step 1 of 2"),
-        .page("account", "Switch account", shows: "Continue with GitHub"),
+        .page("account", "Account", shows: "Continue with GitHub"),
         .page("welcome", .newPhone, shows: "Continue without an account*"),
         .page("welcome-pair", .then, "Continue without an account*", shows: "Step 1 of 2"),
 
@@ -63,7 +64,7 @@ final class Screenshots: XCTestCase {
         .page("panel-details", "Scout, *", "Scout, view details", shows: "Set up a routine"),
         .page("panel-library", .then, "Library", shows: "weekly-totals.csv, *"),
         .page("panel-memory", .then, "Memory", shows: "projects/, *"),
-        .page("memory-note", .then, "projects/, *", "release.md, *", shows: "More"),
+        .page("memory-note", .then, "projects/, *", "release.md, *", shows: "release.md"),
         .page("panel-settings", "Scout, *", "Scout, view details", "Settings", shows: "Standing instructions"),
         .page("bot-fallbacks", "Quill, *", "Quill, view details", "Settings", shows: "Codex · *"),
         .page("bot-fallback", .then, "Codex · *", shows: "remove-fallback"),
@@ -79,47 +80,52 @@ final class Screenshots: XCTestCase {
         .page("memory-yours", .then, "About you", shows: "health/, *"),
         .page("memory-new", "Quill, *", "Quill, view details", "Memory", "New note", shows: "memory-editor-text"),
 
-        .page("threads", "Threads", shows: "Plan, Offline sync"),
-        .screen("threads-search", .then, "Search", shows: "Close"),
-        .screen("thread-row-menu", "Threads", .hold("Fix the flaky sync test"), shows: "Open pull request"),
-        .page("thread", "Threads", "Add a weekly pace chart*", shows: "Done: WeeklyChart *"),
-        .screen("thread-menu", .then, "thread-more", shows: "Copy title"),
-        .page("thread-told", "Threads", "Add a weekly pace chart*", "What it was told", shows: "Add a small chart *"),
-        .page("task-words", "Threads", "Draft the 1.4 release notes*", "thread-title", shows: "Added later"),
-        .page("thread-working", "Threads", "Fix the flaky sync test", shows: "Editing sync/queue.js"),
-        .page("browser", .then, "browser-capsule", shows: "browser-page"),
-        .page("thread-needs-you", "Threads", "Deploy the staging build*", shows: "Needs you, *"),
-        .page("thread-plan", "Threads", "Plan, Offline sync", shows: "plan-read-only"),
-        .page("plan", .then, "thread-plan", shows: "plan-text"),
-        .page("thread-new", "Threads", "New thread", shows: "What should it work on?"),
+        // Nothing was opened before, so the tab starts on a new thread.
+        .page("thread-new", "Threads", shows: "What should it work on?"),
         .screen("thread-folder-menu", .then, "thread-folder", shows: "Browse other folders"),
         .page("thread-folder", .then, "Browse other folders", "Browse other folders", shows: "Filter this folder"),
+        .page("threads", "Threads", "Thread list", shows: "Plan, Offline sync"),
+        .screen("threads-search", .then, "Search", shows: "Close search"),
+        .screen("thread-row-menu", "Threads", "Thread list", .hold("Fix the flaky sync test"), shows: "Open pull request"),
+        .page("thread", "Threads", "Thread list", "Add a weekly pace chart*", shows: "Done: WeeklyChart *"),
+        .screen("thread-menu", .then, "thread-more", shows: "Copy title"),
+        .page("thread-told", "Threads", "Thread list", "Add a weekly pace chart*", "What it was told", shows: "Add a small chart *"),
+        .page("task-words", "Threads", "Thread list", "Draft the 1.4 release notes*", "thread-title", shows: "Added later"),
+        .page("thread-working", "Threads", "Thread list", "Fix the flaky sync test", shows: "Editing sync/queue.js"),
+        .page("browser", .then, "browser-capsule", shows: "browser-page"),
+        .page("thread-needs-you", "Threads", "Thread list", "Deploy the staging build*", shows: "Needs you, *"),
+        .page("thread-plan", "Threads", "Thread list", "Plan, Offline sync", shows: "plan-read-only"),
+        .page("plan", .then, "thread-plan", shows: "plan-text"),
 
-        // The first Workflows is the MacBook Pro's, whose workflows these are.
-        .page("workflows", "Workflows", shows: "Weekly release, *"),
+        .page("extensions", "tab-more", shows: "card-extensions"),
+        .screen("extensions-search", .then, "Search", .type("release"), shows: "Weekly release, *"),
+        .page("network", "tab-more", "Network, *", shows: "Who may message bots here"),
+        .page("browsers", "tab-more", "Browser, *", shows: "*ci.pace.example.com"),
+
+        .page("workflows", "tab-more", "Workflows, *", shows: "Weekly release, *"),
         .page("workflow", .then, "Weekly release, *", shows: "Run 11, *"),
         .screen("workflow-labels", .then, "Mode", shows: "Dependency display"),
-        .page("workflow-run", "Workflows", "Weekly release, *", "Run 12, *", shows: "Approve"),
-        .screen("workflow-menu", "Workflows", .hold("Weekly release, *"), shows: "Pin"),
+        .page("workflow-run", "tab-more", "Workflows, *", "Weekly release, *", "Run 12, *", shows: "Approve"),
+        .screen("workflow-menu", "tab-more", "Workflows, *", .hold("Weekly release, *"), shows: "Pin"),
 
-        .page("extensions", "Extensions", shows: "Gemini CLI, *"),
-        .page("extensions-logins", .then, "Login profiles", shows: "Add account, *"),
-        .page("extensions-connectors", .then, "Connectors", shows: "Custom connector*"),
+        .page("marketplace", "tab-more", "card-extensions", shows: "Gemini CLI, *"),
+        .page("marketplace-logins", .then, "Login profiles", shows: "Add account, *"),
+        .page("marketplace-connectors", .then, "Connectors", shows: "Custom connector*"),
         .page("connector", .then, "Sentry*", shows: "Not connected"),
-        .page("connector-custom", "Extensions", "Connectors", "Custom connector*", shows: "Environment"),
-        .page("extensions-skills", "Extensions", "Skills", shows: "frontend-design*"),
+        .page("connector-custom", "tab-more", "card-extensions", "Connectors", "Custom connector*", shows: "Environment"),
+        .page("marketplace-skills", "tab-more", "card-extensions", "Skills", shows: "frontend-design*"),
         .page("skill-new", .then, "Your own skill*", shows: "When to use it"),
-        .page("agent", "Extensions", "Claude Code, *", shows: "Anthropic's coding agent"),
-        .page("installed", "Extensions", "G, P, *", shows: "Remove Postgres"),
+        .page("agent", "tab-more", "card-extensions", "Claude Code, *", shows: "Anthropic's coding agent"),
+        .page("installed", "tab-more", "card-extensions", "G, P, *", shows: "Remove Postgres"),
         .page("connector-installed", .then, "G, GitHub, *", shows: "Tools (1)"),
-        .page("skill", "Extensions", "G, P, *", "release, *", shows: "Bots read these before using the skill."),
-        .page("credentials", "Extensions", "Credentials", shows: "Save sign-in"),
+        .page("skill", "tab-more", "card-extensions", "G, P, *", "release, *", shows: "Bots read these before using the skill."),
+        .page("credentials", "tab-more", "card-extensions", "Credentials", shows: "Save sign-in"),
 
-        .page("settings", "Settings", shows: "settings-usage"),
+        .page("settings", "Account", "Settings", shows: "settings-usage"),
         .screen("start-over", .then, "Start over", shows: "Start over?"),
-        .page("usage", "Settings", "settings-usage", shows: "*38% used"),
+        .page("usage", "Account", "Settings", "settings-usage", shows: "*38% used"),
         .page("usage-arrange", .then, "Choose and arrange", shows: "Reorder Claude"),
-        .page("status", "Settings", "Show status", shows: "Choose your widget"),
+        .page("status", "Account", "Settings", "Show status", shows: "Choose your widget"),
         .screen("status-live-activity", .then, "Live Activity", shows: "Lock Screen preview"),
         .screen("status-dynamic-island", .then, "Dynamic Island", shows: "Compact preview"),
     ]
@@ -133,6 +139,8 @@ final class Screenshots: XCTestCase {
     /// The same with every name, title and path as long as one could be (docs/reference/fixtures/long-words.json).
     func testLongTextFits() throws { try take(.light, measuring: .long) }
 
+    /// What stands under the chat the app starts on, and a phone without one: a way that starts with neither starts in the bot list.
+    private static let atHand: [Step] = ["Threads", "tab-more", .newPhone]
     /// No screen's place: measured in other widths, the app shows none of its menus any more.
     private static let nowhere: [Step] = [.then]
 
@@ -144,7 +152,11 @@ final class Screenshots: XCTestCase {
         var way: [Step] = []
         var lost = 0
         for screen in Self.screens {
-            let above = screen.steps.first == .then ? way : []
+            let above: [Step] = switch screen.steps.first {
+            case .then: way
+            case let first? where Self.atHand.contains(first): []
+            default: ["Bot list"]
+            }
             way = above + screen.steps.filter { $0 != .then }
             do {
                 do {

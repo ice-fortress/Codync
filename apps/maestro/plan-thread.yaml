@@ -21,28 +21,16 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: plan-thread.js
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-- extendedWaitUntil:
-    visible: ${output.bot.name}
-    timeout: 30000
+- runFlow: subflows/start-app.yaml
 # No plan thread here: the chat's + → Plan stays listed, says so, and tells why instead of filling in `/plan `.
 - runFlow:
     when:
       true: ${output.bot.unavailable != null}
     commands:
+      - runFlow:
+          file: subflows/show-bots.yaml
+          env:
+            ROW: "${output.bot.name}"
       - tapOn: ${output.bot.name}
       - tapOn: "Add files"
       - assertVisible: "Plan,? Not available here"
@@ -58,7 +46,7 @@ onFlowComplete:
       true: ${output.bot.unavailable == null}
     commands:
       # Its start card is open, so it needs the user: under Needs you first.
-      - tapOn: "Threads(, .*)?"
+      - runFlow: subflows/show-threads.yaml
       - extendedWaitUntil:
           visible: ".*${output.bot.topic}.*"
           timeout: 20000
@@ -91,16 +79,12 @@ onFlowComplete:
       - extendedWaitUntil:
           visible: "From plan · ${output.bot.topic} · v1"
           timeout: 10000
-      # Back from the working thread lands on the plan it opened from, and Back again on the Threads list.
+      # Back from the working thread lands on the plan it opened from, the tab's own page, with the list beside it.
       - runFlow: subflows/thread-back.yaml
       - extendedWaitUntil:
           visible: "Planning · read only"
           timeout: 10000
-      - runFlow: subflows/thread-back.yaml
-      - extendedWaitUntil:
-          visible: ".*${output.bot.topic}.*"
-          timeout: 10000
-      - assertNotVisible: "Planning · read only"
+      - runFlow: subflows/open-drawer.yaml
       # Outside a group (here Recent), the plan says so on its row (its clipboard, labelled Plan): on iOS in the row's one
       # label, on Android in the row's description beside its title.
       - runFlow:

@@ -1,5 +1,6 @@
 package com.codync.android.design
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.currentCompositionLocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -31,11 +33,15 @@ class OverlayHost internal constructor() {
 
 private val LocalOverlayHost = staticCompositionLocalOf<OverlayHost?> { null }
 
-/** The app root: content, then every open overlay in the order it opened. */
-@Composable fun OverlayRoot(content: @Composable () -> Unit) {
+/**
+ * The app root: content, then every open overlay in the order it opened. Wherever something is typed, a drag down or a tap on
+ * empty ground puts the keyboard away ([putsKeyboardAway]); [onKeyboardStayed] hears of one that didn't go.
+ */
+@Composable fun OverlayRoot(onKeyboardStayed: (KeyboardGesture) -> Unit = {}, content: @Composable () -> Unit) {
     val host = remember { OverlayHost() }
-    CompositionLocalProvider(LocalOverlayHost provides host) {
-        Box(Modifier.fillMaxSize()) {
+    val keyboard = remember { KeyboardKeeper() }
+    CompositionLocalProvider(LocalOverlayHost provides host, LocalKeyboardKeeper provides keyboard) {
+        Box(Modifier.fillMaxSize().putsKeyboardAway(keyboard, onKeyboardStayed)) {
             content()
             for (entry in host.entries) key(entry) { entry.content() }
         }
@@ -54,12 +60,23 @@ private val LocalOverlayHost = staticCompositionLocalOf<OverlayHost?> { null }
     }
 }
 
+/** What an [Overlay] shows closes on Back, and as the tab it is in hides: a link that opens another tab isn't left behind it. */
+@Composable internal fun OverlayCloses(open: Boolean, close: () -> Unit) {
+    val onScreen = LocalTabShown.current
+    val latest by rememberUpdatedState(close)
+    BackHandler(open, close)
+    LaunchedEffect(onScreen, open) { if (!onScreen && open) latest() }
+}
+
 /**
  * The dimmed app behind a sheet, dialog or panel: a tap on it [dismiss]es, like the system's. Draw it beside the card,
  * never around it: a clickable parent would merge the card's words into one element for TalkBack.
  */
 @Composable fun ModalDim(color: Color, dismiss: () -> Unit) {
-    Box(Modifier.fillMaxSize().background(color).clickable(remember { MutableInteractionSource() }, null, onClick = dismiss))
+    val keyboard = LocalKeyboardKeeper.current
+    // A click is also a finger that moved and lifts on the same thing, which a drag down on all this always does.
+    val tapped = { if (!keyboard.dragged) dismiss() }
+    Box(Modifier.fillMaxSize().background(color).clickable(remember { MutableInteractionSource() }, null, onClick = tapped))
 }
 
 /**

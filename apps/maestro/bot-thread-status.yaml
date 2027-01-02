@@ -15,35 +15,20 @@ onFlowComplete:
         CLEANUP: "true"
 ---
 - runScript: bot-thread-status.js
-- runFlow:
-    when:
-      platform: iOS
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.ios.dev
-          arguments:
-            "-reviewInvitationOff": true
-- runFlow:
-    when:
-      platform: Android
-    commands:
-      - launchApp:
-          appId: com.pokai.Codync.android.dev
-- tapOn:
-    text: "Threads(, .*)?"
-    waitToSettleTimeoutMs: 300
+- runFlow: subflows/start-app.yaml
+- runFlow: subflows/show-threads.yaml
 # Off: the run's row has no mark at all.
-- tapOn: "Search"
-- inputText: "${output.title}"
-- extendedWaitUntil:
-    visible: ".*${output.title}.*"
-    timeout: 20000
+- runFlow:
+    file: subflows/find-thread.yaml
+    env:
+      TEXT: "${output.title}"
+      TITLE: "${output.title}"
 - runFlow:
     file: subflows/row-mark.yaml
     env:
       ID: "thread-row"
       TITLE: "${output.title}"
-- tapOn: "(Close|Cancel)"
+- tapOn: "(Close search|Cancel)"
 # Folded, its group's heading takes nothing from it.
 - scrollUntilVisible:
     element: "${output.title}"

@@ -59,9 +59,12 @@ private let row = #"{"id":"g","kind":"group","members":["r"],"lastMessage":"Secr
 }
 
 @Test func aGroupIsSentWithBotsOfOtherComputersOnlyWhereItTakesThem() throws {
-    let ada = try decode(GroupCandidate.self, #"{"id":"ada@studio","name":"Ada"}"#).bot
-    let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(GroupDraft(name: "G", members: ["r"], remote: [ada]))) as? [String: Any]
+    let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(GroupDraft(name: "G", members: ["r"], remote: ["ada@studio"]))) as? [String: Any]
     #expect(sent?["remoteMembers"] as? [[String: String]] == [["id": "ada@studio"]])
     let without = try JSONSerialization.jsonObject(with: JSONEncoder().encode(GroupDraft(name: "G", members: ["r"]))) as? [String: Any]
     #expect(without?["remoteMembers"] == nil)
+}
+
+@Test func aGroupsNameIsSentOnOneLine() {
+    #expect(GroupDraft(name: "Sprint\nplanning\n", members: ["r"]).name == "Sprint planning")
 }

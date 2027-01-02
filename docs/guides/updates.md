@@ -32,24 +32,19 @@ the installer relaunches from the background, so a one-shot `updateRelaunchInFro
 preference asks for it). A check the person starts that finds nothing new opens a
 **You're up to date** dialog in the chat window; scheduled checks stay silent.
 
-While a release is available, an **Update** badge sits right of **Extensions** in the
-chat window's sidebar (`UpdateBadge`). One click restarts into the release
-(`updates.install()`): straight away when it is staged, otherwise once its download
-finishes, without a second click. Codync stays usable while it downloads; the badge fills a
+While a release is available, an **Update** badge sits at the bottom of the chat window's
+rail, above **Settings** (`UpdateBadge` in `NavRail.tsx`). One click restarts into the release
+(`updates.install()`): straight away when it is staged, otherwise as soon as it is,
+without a second click. Codync stays usable while it downloads; the badge fills a
 ring with the progress, then spins while the app restarts. The badge disappears once Codync
-runs the latest version.
-
-For the seconds macOS's installer (ShipIt) takes to swap the bundle, no Codync window shows.
-Opening the old app then would cancel the install ("App Still Running"), so the app records
-the install it starts, on Restart or on Quit with a staged release (`updateInstalling`),
-and an older copy launched within two minutes, while ShipIt still runs, quits at once. A detached wait opens Codync again once ShipIt stops
-(at most two minutes): the new release comes forward after an install, and the old one opens
-normally after a failed attempt instead of staying shut.
+runs the latest version. What happens from the finished download on, and what the app says and does
+when the release isn't in place after it: [installing the desktop app's update](updates/desktop-install.md).
 
 The app checks daily.
 Automatic installation waits until no Codync window is focused, there has been no
 keyboard/mouse input for ten minutes, and the local host reports that a restart would
-[cut nothing off](#what-an-update-waits-for).
+[cut nothing off](#what-an-update-waits-for). A release that failed to install once waits for
+someone to ask for it ([why](updates/desktop-install.md#when-the-release-isnt-in-place)).
 When another device asks this computer to update (`installHostUpdate`, see
 [standalone hosts](updates/standalone-hosts.md)), the app downloads the release
 whatever the automatic-download setting and restarts into it in the background as soon as a
@@ -71,11 +66,11 @@ terminal (an install, a sign-in), and a turn, or a thread whose task waits betwe
 - **whatever the agent does**: for a plan thread's, for one whose bot's
   [network is limited](../features/codync-sandbox.md#a-bots-network), on Linux for one in
   [Codync's sandbox](../features/codync-sandbox.md), and on a cloud computer for one holding keeper grants;
-- **as long as it runs**: a workflow step's, one the agent began by itself (about work it left in the background, or
-  [towards a goal](../features/chat-messages/own-turns.md)), a call's opening, one with a switch waiting for its end (another agent, model or folder), and a compaction, but not one
+- **as long as it runs**: a workflow step's, one that Kilo or DeepSeek Harness began by itself, whose
+  [end they don't tell](../features/chat-messages/own-turns.md#across-a-host-restart), a call's opening, one with a switch waiting for its end (another agent, model or folder), and a compaction, but not one
   [beside running work](../features/context-and-memory/compact-beside-work.md);
-- **for a moment**: until a turn's prompt is out, while the agent takes in a message sent into it, and until it answers
-  a stop.
+- **for a moment**: until a turn's prompt is out (longer while [its start](../features/chat-messages/turn-start.md) waits on a card), while the agent takes in a message sent into it, until it answers
+  a stop, and between two rounds towards a goal.
 
 A thread whose task waits between turns for the user (an answer, a sign-in, trust in a folder), for a usage limit to
 reset or for the network has no row as a rule: its agent is let go with the turn (`release_spent`). A card left open
@@ -95,29 +90,6 @@ every bot, though the screen beside it said none would be interrupted
   host, that work stops, and the task of a thread that waits on it ends as cut off.
 - The desktop app looks every 30 s and then stops the host without looking again, so a turn without a row that starts
   in between is cut off. The updater looks again right before it stops the host.
-
-### Installing
-
-Before replacement on macOS, Codync unregisters its screen helper and stops the host
-(`codync-host stop`), which runs from inside the app; on Linux the installed host keeps
-running. If stopping fails, installation pauses with a retry action, and an install that
-fails afterwards starts the host again. A Quit with a staged release whose host can't stop
-doesn't quit: the app keeps running, and closing a window sends it to the background again
-(`quitCanceled`, `QuitLifecycle.cancelQuit`). A
-persistent restart marker makes the next app launch reinstall the host service from
-the new bundle; remote screen registration is restored when the host reports that
-it is enabled.
-
-The desktop window's close-to-background handler also listens to Electron's native
-`before-quit-for-update` event. On macOS, `quitAndInstall()` closes windows before
-`app.before-quit`, so waiting for the latter blocks installation after the host has
-already stopped. This lifecycle fix is desktop-only; iOS uses the App Store, and the terminal client
-uses the independent host updater without Electron windows.
-
-Installation requests are single-flight while the host stops and the installer
-starts. An updater error during shutdown cancels that pending installation and
-restores the host after the stop finishes; an installer exception also restores
-the host and leaves the staged release available to retry.
 
 ### Quit
 
@@ -150,7 +122,8 @@ already running keeps running (and launchd or the runner still restarts it after
 
 ### Recovering from a failed update
 
-If **Restart to update** appears to do nothing, first quit Codync completely (on macOS,
+The app says when an update didn't install, and offers it again
+([how](updates/desktop-install.md#when-the-release-isnt-in-place)). If **Restart to update** appears to do nothing, first quit Codync completely (on macOS,
 **Codync → Quit Codync**, not just the window's close button). A downloaded update
 may finish installing when the old app exits. Reopen Codync if it does not relaunch,
 then check the version in **Settings → Updates**.
@@ -206,32 +179,6 @@ Existing bots and pairings should remain when the original data and keys are
 kept. Repair the app on the affected computer: an SSH-connected Mac mini must
 be reinstalled on the Mac mini, not on the computer displaying its SSH entry.
 
-### Desktop updater regression tests
-
-Run `cd apps/desktop && npm run typecheck && npm run lint && npm test`. The updater tests load the
-actual main-process modules with fake Electron, service commands, network and
-timers; they never stop a real host or replace an installed app. Coverage includes
-manual and idle installation, renderer state broadcasts, download errors, repeated
-clicks, errors during shutdown, staged Quit, host restart markers, binary health
-checks and development-build exclusion. The native quit event ordering has a
-separate regression test and an updater integration test.
-
-The macOS and Windows bundled-host branches and Linux's externally managed host
-branch run against simulated OS boundaries. These tests do not replace a signed
-release upgrade on each OS. They cover the state the UI renders (checking, download
-percentage, staged, restarting, errors) and the labels of the shared update action,
-not the rendering itself.
-
-The release workflow publishes `latest-mac.yml`, `latest.yml` and `latest-linux*.yml`
-after the app archives they point at. Installs read the release GitHub marks *latest*,
-which only the release gate sets: once every feed is up and the App Store and Google Play have
-phone apps the release serves
-([holding releases](../reference/compatibility.md#holding-releases-for-the-stores)).
-`latest.yml` lists both Windows installers (x64 and ARM64), and electron-updater picks the
-one matching the installed app; it is published only after both Windows builds succeed, so a
-failed ARM64 build holds the whole release until it is re-run.
-macOS build versions follow the marketing version; the iOS build counter is independent.
-
 ## Standalone hosts on Linux and macOS
 
 A host installed on its own checks for releases, waits until a restart would [cut nothing off](#what-an-update-waits-for), replaces itself and rolls back when the new one fails. [How it does each](updates/standalone-hosts.md).
@@ -245,7 +192,8 @@ ended, what started it and the stage a failure stopped at (`update::Stage`, an `
 error). Pending results survive later checks and retries in `update-state.json` until the running host
 queues them for analytics. Cloud computers follow cloud orders and report `auto_update: false`.
 `app_update_failed` records where the desktop app's
-own update failed and a category of why (`apps/desktop/src/shared/update-failure.ts`). A host the desktop app
+own update failed and a category of why (`apps/desktop/src/shared/update-failure.ts`); a release that
+isn't in place is noticed, and reported, at the next start. A host the desktop app
 bundles updates only while the app runs: one whose app stays closed reports nothing about updates and keeps its
 version.
 

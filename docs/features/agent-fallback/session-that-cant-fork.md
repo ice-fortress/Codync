@@ -32,11 +32,17 @@ its first message, read from the home's chat as it is then:
 A group chat whose home has nothing to tell hears that (`codync_note kind="new_chat"`), so it doesn't answer as if it
 knew. `session_started.knows` says which it was: `copy`, `handover` or `nothing`. Until 2.65.0 it was told nothing.
 
+A successful fork already has the home conversation. When a fork fails, the new session gets one home recap. The original chat still owns its unfinished work. The host checks the summary, plan, progress notes and action descriptions for credentials before quoting them.
+
+## Recovery after a restart
+
+The host checks every message in a sent batch against the current chat and reset boundary. A missing, cancelled, queued, failed, removed or side message makes the batch ineligible for action recovery. For an eligible batch, the last input identifies the turn. Read from the first input so actions before a later joined message still count. If an intermediate message is invalid, the reminder to verify unknown outcomes survives without any action details. With both endpoints valid, an invalid intermediate message records `handoff_recovery` with `skipped` and `invalid_batch_member`. An invalid endpoint records `failed` and `unavailable`. Neither includes message content.
+
 ## What it costs
 
-A tenth of the agent's window and at most 20,000 tokens, once for each such session; the latest 12 messages when no
-window is known. Half of that when the chat's own recap goes too: a thread that moved down the chain in the middle of
-its work. A fork reads the chat's whole context, most of it from the prompt cache. `handoff_carried` counts them as
+When the agent reports its window, the home recap gets a tenth of it, capped at 20,000 tokens. The host halves that
+budget when the chat also needs its own recap. With no known window, each recap uses a separate budget of 4,000
+estimated tokens, even when both go together. A fork reads the chat's whole context, most of it from the prompt cache. `handoff_carried` counts them as
 `kind: chat`.
 
 It is told once: a compaction may drop it. Each side of a conversation, a group's members too, opens a new session in

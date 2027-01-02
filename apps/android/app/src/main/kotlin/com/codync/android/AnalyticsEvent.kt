@@ -11,6 +11,7 @@ import com.codync.android.core.ThreadOrigin
 import com.codync.android.core.VersionMismatch
 import com.codync.android.core.VersionRefusal
 import com.codync.android.core.VoiceProvider
+import com.codync.android.design.KeyboardGesture
 import com.codync.android.design.LightGlassReason
 import com.google.android.play.core.review.ReviewException
 import com.google.android.play.core.review.model.ReviewErrorCode
@@ -36,6 +37,8 @@ internal sealed class AnalyticsEvent(val name: String) {
             fun of(context: Context) = AppOpened(NotificationAccess.of(context), runCatching { CodyncWidgets.installed(context) }.getOrNull())
         }
     }
+    data object WidgetUpdatesCoalesced : AnalyticsEvent("widget_updates_coalesced")
+
     data class OnboardingStepViewed(val step: OnboardingStep) : AnalyticsEvent("onboarding_step_viewed") {
         override val properties get() = mapOf("step" to step.json)
     }
@@ -213,6 +216,8 @@ internal sealed class AnalyticsEvent(val name: String) {
     data class VoiceCallStarted(val engine: VoiceEngineKind) : AnalyticsEvent("voice_call_started") {
         override val properties get() = mapOf("engine" to engine.json)
     }
+    /** A call went on while another page than its bot's chat was in front, once per call. */
+    data object VoiceCallLeftChat : AnalyticsEvent("voice_call_left_chat")
     /** How one engine of a call fared ([com.codync.android.core.CallQuality]). */
     data class VoiceCallQuality(val engine: VoiceEngineKind, val report: com.codync.android.core.CallQuality.Report) : AnalyticsEvent("voice_call_quality") {
         override val properties get() = mapOf("engine" to engine.json, "reconnects" to JsonPrimitive(report.reconnects),
@@ -254,6 +259,10 @@ internal sealed class AnalyticsEvent(val name: String) {
     /** A connector's detail sheet opened, and what it showed then; nothing connects until Connect. */
     data class ConnectorDetailOpened(val from: ConnectorFrom, val state: ConnectorState) : AnalyticsEvent("connector_detail_opened") {
         override val properties get() = mapOf("from" to from.json, "state" to state.json)
+    }
+    /** A connector's sign-in was to open its page, and nothing opened (#1900). */
+    data class ConnectorSignInUnopened(val reason: SignInUnopened) : AnalyticsEvent("connector_sign_in_unopened") {
+        override val properties get() = mapOf("reason" to reason.json)
     }
     /** Connect tapped on a connector's detail sheet: [step] says what the tap did. */
     data class ConnectorConnectTapped(val from: ConnectorFrom, val step: ConnectStep) : AnalyticsEvent("connector_connect_tapped") {
@@ -350,11 +359,18 @@ internal sealed class AnalyticsEvent(val name: String) {
     data class BotDragRefused(val grouped: Boolean) : AnalyticsEvent("bot_drag_refused") {
         override val properties get() = mapOf("grouped" to JsonPrimitive(grouped))
     }
+    /** New group chat, with more than one computer: one got the group, or why bots can't share one, each reason once while the form is
+     *  open (iOS `groupPlaced`, desktop `group_placed`). */
+    data class GroupPlaced(val placement: GroupPlacement, val computers: Int) : AnalyticsEvent("group_placed") {
+        override val properties get() = placement.properties + ("computers" to JsonPrimitive(computers))
+    }
     /** The Threads list moved as a computer's first answer came after launch (iOS `threadListMovedOnOpen`). The `_without_copy`
      *  causes are the reorder-on-open bug fixed in 2.58.1: they fire only on a launch with no saved copy yet. */
     data class ThreadListMovedOnOpen(val cause: ThreadListMove) : AnalyticsEvent("thread_list_moved_on_open") {
         override val properties get() = mapOf("cause" to cause.json)
     }
+    /** The Bots list said *No bots yet* of a computer that had bots still to send (iOS `botListEmptyEarly`): the bug of a list that doesn't wait. */
+    data object BotListEmptyEarly : AnalyticsEvent("bot_list_empty_early")
     /** The Bots list's Hidden section was unfolded ([open]) or folded, on this device (iOS `hiddenSectionToggled`). */
     data class HiddenSectionToggled(val open: Boolean) : AnalyticsEvent("hidden_section_toggled") {
         override val properties get() = mapOf("open" to JsonPrimitive(open))
@@ -392,6 +408,13 @@ internal sealed class AnalyticsEvent(val name: String) {
     }
     /** Frames kept taking too long to draw with light glass too (#347): what is left to lighten isn't the glass. */
     data object DrawingStillSlow : AnalyticsEvent("drawing_still_slow")
+    /** The keyboard was still up a second after a drag down or a tap on empty ground ([by]) should have put it away (iOS
+     *  `keyboardStayed`). */
+    data class KeyboardStayed(val by: KeyboardGesture) : AnalyticsEvent("keyboard_stayed") {
+        override val properties get() = mapOf("by" to JsonPrimitive(by.wire))
+    }
+    /** For a second a message box had less room than its line and its buttons take, so some of them were cut ([tellsWhenCut]). */
+    data object MessageBoxCut : AnalyticsEvent("message_box_cut")
     /** A plan thread's plan was shown in its sheet ([version]: the one shown; iOS `planViewed`). Never its text. */
     data class PlanViewed(val version: Int) : AnalyticsEvent("plan_viewed") {
         override val properties get() = mapOf("version" to JsonPrimitive(version))
@@ -467,6 +490,27 @@ internal sealed class AnalyticsEvent(val name: String) {
     data class ComputerHeadingTapped(val target: ComputerHeadingTarget) : AnalyticsEvent("computer_heading_tapped") {
         override val properties get() = mapOf("target" to target.json)
     }
+    /** The drawer closed again (iOS `drawerUsed`): which list it showed, what had opened it, and what closed it. */
+    data class DrawerUsed(val list: DrawerList, val by: DrawerOpening, val ended: DrawerEnd) : AnalyticsEvent("drawer_used") {
+        override val properties get() = mapOf("list" to list.json, "by" to by.json, "ended" to ended.json)
+    }
+    /** A finger slid along the row of tabs (iOS `tabsSlid`, which also says how its lens was drawn): whether another tab was [picked]. */
+    data class TabsSlid(val picked: Boolean) : AnalyticsEvent("tabs_slid") {
+        override val properties get() = mapOf("picked" to JsonPrimitive(picked))
+    }
+    /** A new thread was asked for (iOS `newThreadOpened`): where. */
+    data class NewThreadOpened(val by: NewThreadPlace) : AnalyticsEvent("new_thread_opened") {
+        override val properties get() = mapOf("by" to by.json)
+    }
+    /** The thread the Threads tab was to show isn't on its computer any more (iOS `threadGone`): where it came from. */
+    data class ThreadGone(val from: AwaitedThread) : AnalyticsEvent("thread_gone") {
+        override val properties get() = mapOf("from" to from.json)
+    }
+    /** A search on the More tab ended (iOS `moreSearched`): a result was opened from it, or it was closed with
+     *  words in it and nothing opened; [error] only with [MoreSearch.Failed]. Never the words. */
+    data class MoreSearched(val outcome: MoreSearch, val error: MoreSearchError? = null) : AnalyticsEvent("more_searched") {
+        override val properties get() = mapOf("outcome" to outcome.json) + listOfNotNull(error?.let { "error" to it.json })
+    }
     /** The notice that a bot would keep two memories (its harness's own and Codync's), answered: turned on or not
      *  (iOS `memoryBothOnAnswered`). */
     data class MemoryBothOnAnswered(val confirmed: Boolean) : AnalyticsEvent("memory_both_on_answered") {
@@ -478,7 +522,33 @@ internal sealed class AnalyticsEvent(val name: String) {
 internal interface CatalogValue { val wire: String }
 
 /** What a tap on a computer's heading did (`computer_heading_tapped`'s `target`). */
-internal enum class ComputerHeadingTarget(override val wire: String) : CatalogValue { Fold("fold"), Extensions("extensions"), Reconnect("reconnect") }
+internal enum class ComputerHeadingTarget(override val wire: String) : CatalogValue { Fold("fold"), Reconnect("reconnect") }
+
+/** What the drawer shows, also as `drawer_used`'s `list`: bots, or on the Threads tab threads. */
+internal enum class DrawerList(override val wire: String) : CatalogValue { Bots("bots"), Threads("threads") }
+
+/** What had opened the drawer (`drawer_used`'s `by`). */
+internal enum class DrawerOpening(override val wire: String) : CatalogValue { Swipe("swipe"), Button("button") }
+
+/** What closed the drawer (`drawer_used`'s `ended`): a tapped row, its New thread, the page taken back without either, or something
+ *  else that a link, an alert or a shortcut opened. */
+internal enum class DrawerEnd(override val wire: String) : CatalogValue { Row("row"), New("new"), Closed("closed"), Left("left") }
+
+/** Where a new thread was asked for (`new_thread_opened`'s `by`): the + over the thread list, or a second tap on the Threads tab. */
+internal enum class NewThreadPlace(override val wire: String) : CatalogValue { Drawer("drawer"), Tab("tab") }
+
+/** Where the thread that is gone came from (`thread_gone`'s `from`): the one shown last, or a tapped notification's. */
+internal enum class AwaitedThread(override val wire: String) : CatalogValue { Launch("launch"), Notification("notification") }
+
+/** How a search on the More tab ended (`more_searched`'s `outcome`): the kind of result opened, or closed over
+ *  results, over none, or while something couldn't be answered. */
+internal enum class MoreSearch(override val wire: String) : CatalogValue {
+    Workflow("workflow"), Agent("agent"), Skill("skill"), Connector("connector"), Left("left"), Nothing("nothing"), Failed("failed")
+}
+
+/** Why it failed (`more_searched`'s `error`): the computer couldn't be reached, or it could and got no skills or
+ *  connectors to list. */
+internal enum class MoreSearchError(override val wire: String) : CatalogValue { Unreachable("unreachable"), Catalog("catalog") }
 
 /** How a bot's fallbacks were put in another order (`fallback_reordered`'s `via`). */
 internal enum class ReorderVia(override val wire: String) : CatalogValue { Drag("drag"), Accessibility("accessibility") }
@@ -797,8 +867,8 @@ internal enum class FileSaveError(override val wire: String, val message: String
     Write("write", "Couldn't save the file to Downloads."), Share("share", "Couldn't open the share sheet.")
 }
 
-/** Where a connector's detail sheet opened: Extensions' catalog, or a chat's connection request. */
-internal enum class ConnectorFrom(override val wire: String) : CatalogValue { Extensions("extensions"), Chat("chat") }
+/** Where a connector's detail sheet opened: the Extensions page's catalog, the search over the phones' cards, or a chat's connection request. */
+internal enum class ConnectorFrom(override val wire: String) : CatalogValue { Extensions("extensions"), Search("search"), Chat("chat") }
 
 /** What a connector's detail sheet showed as it opened. */
 internal enum class ConnectorState(override val wire: String) : CatalogValue {
@@ -815,6 +885,9 @@ internal sealed class ConnectOutcome(override val wire: String) : CatalogValue {
     data class Failed(val step: ConnectFailure) : ConnectOutcome("failed")
 }
 
+/** Why a connector's sign-in opened no page: another one was still under way, or nothing on the phone opens links. */
+internal enum class SignInUnopened(override val wire: String) : CatalogValue { NotStarted("not_started"), NoBrowser("no_browser") }
+
 /** Which step of a Connect failed. */
 internal enum class ConnectFailure(override val wire: String) : CatalogValue { Install("install"), SignIn("sign_in"), Verify("verify"), Other("other") }
 
@@ -823,6 +896,6 @@ internal enum class AnalyticsScreen(override val wire: String) : CatalogValue {
     Bots("bots"), State("state"), Chat("chat"), BotDetails("bot_details"), Memory("memory"),
     Routines("routines"), Marketplace("marketplace"), Settings("settings"), Computers("computers"), Usage("usage"),
     Account("account"), Pairing("pairing"), VoiceSettings("voice_settings"), RemoteScreen("remote_screen"), OwnBrowser("own_browser"), BrowserSessions("browser_sessions"),
-    Library("library"), Artifact("artifact"), Network("network"), BotComputer("bot_computer"), Thread("thread"), AllWork("all_work"), ThreadUsage("thread_usage"),
-    Workflows("workflows"), Workflow("workflow"), WorkflowRun("workflowRun"), WorkflowStep("workflowStep"),
+    Library("library"), Artifact("artifact"), Network("network"), BotComputer("bot_computer"), Thread("thread"), NewThread("new_thread"), AllWork("all_work"), ThreadUsage("thread_usage"),
+    Workflows("workflows"), Workflow("workflow"), WorkflowRun("workflowRun"), WorkflowStep("workflowStep"), More("more"),
 }

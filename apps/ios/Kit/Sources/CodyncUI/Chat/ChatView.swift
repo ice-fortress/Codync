@@ -10,16 +10,26 @@ public struct ChatView: View {
     /// From a conversation pushed over the bot's own chat back to it.
     let conversationAnchor: String?
     let goHome: (() -> Void)?
+    /// Nil where another page opened it.
+    let tabs: ChatOnTabs?
 
-    public init(botId: String) { self.init(botId: botId, goHome: nil) }
+    /// The Bots tab's chat.
+    public init(botId: String, tabs: ChatOnTabs) {
+        self.botId = botId
+        self.tabs = tabs
+        conversationAnchor = nil
+        goHome = nil
+    }
 
-    init(botId: String, goHome: (() -> Void)?, conversationAnchor: String? = nil) {
+    init(botId: String, goHome: (() -> Void)?, conversationAnchor: String?) {
         self.conversationAnchor = conversationAnchor
         self.botId = botId
         self.goHome = goHome
+        tabs = nil
     }
 
     @Environment(BotStore.self) var model
+    @Environment(AccountStore.self) private var accounts
     @AppStorage(RoutineRuns.storageKey) var routineRuns = true
     @AppStorage(ThinkingDetails.storageKey) var thinkingDetails = false
     /// What the composer's next send quotes: a message, or the part of it the user selected.
@@ -37,9 +47,6 @@ public struct ChatView: View {
     /// A picture in the chat, full size.
     @State var viewingImage: ImageViewing?
     @State var previewing: FilePreviewing?
-    @State var calling = false
-    @State var callSpeaking = false
-    @State var interruptCall: (() -> Void)?
     /// The chat stays on the newest message until the reader scrolls away.
     @State var following = true
     @State var loadingEarlier = false
@@ -57,6 +64,7 @@ public struct ChatView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     var bot: Bot? { model.bot(botId) }
+    private var reference: BotReference { BotReference(accountId: model.storage.accountID, computerId: model.computer.id, botId: botId) }
     /// The bot's work in the background, shown in its own chat only.
     private var work: WorkSections { WorkSections(bot.flatMap { $0.isGroup ? nil : $0.work } ?? []) }
 
@@ -68,7 +76,7 @@ public struct ChatView: View {
         let shown = revealed?.step == findReveal ? nil : find?.index(in: matches).map { matches[$0] }
         return transcript(items, shown: shown)
         .background(Palette.background)
-        .safeAreaInset(edge: .bottom) {
+        .pageEnd(onTabs: tabs != nil, readsBack: tabs?.readsBack) {
             VStack(spacing: Space.s6) {
                 if let mismatch = model.mismatch {
                     // Nothing sent now could be read on the other side.
@@ -84,8 +92,7 @@ public struct ChatView: View {
                     BrowserCapsuleSlot(id: botId, name: bot?.name ?? "") {
                         Composer(botId: botId, replyingTo: $replyingTo,
                                  queued: model.messages(botId).hidingCalls().queue(working: busy),
-                                 onCall: !calling && bot != nil && bot?.ownedBy == nil ? { calling = true } : nil,
-                                 onInterrupt: callSpeaking ? interruptCall : nil)
+                                 onCall: startCall, onInterrupt: interruptCall, bottom: tabs == nil ? Space.s16 : Space.s8)
                     }
                     ConversationHeldCaption(conversation: bot, home: goHome ?? ownChat)
                 }
@@ -93,25 +100,18 @@ public struct ChatView: View {
             .animation(Motion.reduced(Motion.layout, reduceMotion), value: model.mismatch)
             .animation(Motion.reduced(Motion.layout, reduceMotion), value: work.isIdle)
         }
-        // Grok Bot's call: a bar floating over the chat, which stays readable and usable.
         .overlay(alignment: .top) {
-            VStack(spacing: Space.s8) {
-                if calling {
-                    CallView(botId: botId, isSpeaking: $callSpeaking, interrupt: $interruptCall) {
-                        withAnimation(Motion.reduced(Motion.layout, reduceMotion)) { calling = false }
-                    }
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
+            VStack(spacing: 0) {
+                CallBarSlot(chat: reference)
                 if let open = find {
                     // Not `Binding($find)`: its force unwrap crashes when the closing bar's binding updates once more.
                     let binding = Binding { find ?? open } set: { if find != nil { find = $0 } }
                     FindBar(find: binding, matches: matches, step: { stepFind($0, in: matches) }, close: { closeFind(in: matches) })
+                        .padding(.top, Space.s4)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .padding(.top, Space.s4)
         }
-        .animation(Motion.reduced(Motion.layout, reduceMotion), value: calling)
         .animation(Motion.reduced(Motion.layout, reduceMotion), value: find == nil)
         // A new text shows its first match; it counts as searched once typing pauses.
         .onChange(of: find?.query) { findReveal += 1 }
@@ -166,8 +166,15 @@ public struct ChatView: View {
         if let event = find?.searched(found: found) { Analytics.shared.capture(event) }
     }
 
+    private var isCovered: Bool { pushedChat != nil || pushedThread != nil }
+
     var conversation: some View {
         chrome(chat)
+            .onChange(of: isCovered, initial: true) { tabs?.covered.wrappedValue = isCovered }
+            .onChange(of: tabs?.covered.wrappedValue) { _, covered in
+                if covered == false, isCovered { (pushedChat, pushedThread) = (nil, nil) }
+            }
+            .onChange(of: tabs?.returns) { following = true }
             .readingConversation(botId)
             .task(id: model.reachToRead(botId)) { await model.readGroup(botId) }
             .onChange(of: model.detailsRequest?.botId, initial: true) { _, _ in
@@ -203,7 +210,6 @@ public struct ChatView: View {
             .navigationDestination(item: $pushedThread) {
                 ThreadChatView(botId: $0.botId, task: $0.task)
                     .environment(model)
-                    .toolbar(.hidden, for: .tabBar)
             }
     }
 
@@ -279,7 +285,19 @@ public struct ChatView: View {
         viewingImage = nil
         previewing = nil
         if model.fileDownloads.export?.botId == botId { model.fileDownloads.dismissExport() }
-        withAnimation(Motion.reduced(Motion.layout, reduceMotion)) { calling = true }
+        accounts.startCall(reference)
+    }
+
+    /// Calls the bot, but not while this phone is on a call with it; one with another bot ends first.
+    private var startCall: (() -> Void)? {
+        guard accounts.call?.bot != reference, let bot, bot.ownedBy == nil else { return nil }
+        return { accounts.startCall(reference) }
+    }
+
+    /// Cuts short what the bot is saying on its call.
+    private var interruptCall: (() -> Void)? {
+        guard let call = accounts.call, call.bot == reference, call.isSpeaking else { return nil }
+        return { call.interrupt() }
     }
 
     // MARK: rows
@@ -447,7 +465,7 @@ public struct ChatView: View {
 
     /// From a conversation opened on its own (a notification) to the bot's own chat; nil when another page opened it.
     private var ownChat: (() -> Void)? {
-        guard model.selection == botId, let home = bot?.members.first(where: { model.bot($0) != nil }) else { return nil }
+        guard tabs != nil, let home = bot?.members.first(where: { model.bot($0) != nil }) else { return nil }
         return { model.selection = home }
     }
 
@@ -455,6 +473,25 @@ public struct ChatView: View {
         withAnimation(Motion.reduced(Motion.layout, reduceMotion)) {
             details = DetailsRequest(tab: .details, routineId: id)
         }
+    }
+}
+
+/// What a chat has from the tabs it is the first page of.
+public struct ChatOnTabs {
+    /// Whether a page opened from the chat stands over it, for the tabs' row to give way. Set to false, that page closes.
+    let covered: Binding<Bool>
+    /// Whether its conversation is read back, for the row to give way too.
+    let readsBack: Binding<Bool>
+    /// A keyboard is on the screen, in the row's place.
+    let keyboardIsUp: Bool
+    /// Counts the taps on the chat's own tab, which bring it to its newest message. The Threads tab starts a thread instead.
+    let returns: Int
+
+    public init(covered: Binding<Bool>, readsBack: Binding<Bool>, keyboardIsUp: Bool, returns: Int = 0) {
+        self.covered = covered
+        self.readsBack = readsBack
+        self.keyboardIsUp = keyboardIsUp
+        self.returns = returns
     }
 }
 
@@ -472,7 +509,6 @@ extension View {
             // A pushed destination doesn't inherit this view's environment objects.
             ChatView(botId: $0.id, goHome: overChat ? { chat.wrappedValue = nil } : nil, conversationAnchor: $0.anchor)
                 .environment(model)
-                .toolbar(.hidden, for: .tabBar)
         }
     }
 }
@@ -753,7 +789,7 @@ extension ChatView {
         return ConversationList(rows: rows, following: $following, reveal: reveal, nearTop: { showEarlier() }, refresh: {
             model.restartStream()
             _ = try? await model.ready()
-        })
+        }, readsBack: tabs?.readsBack, keyboardIsUp: tabs?.keyboardIsUp == true)
     }
 
     private var moreOnComputer: Bool {

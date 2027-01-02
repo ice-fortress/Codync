@@ -1,23 +1,24 @@
 //! Workflows: a graph on this computer, its runs, and the steps that call bots.
 
+use codync_workflow::{graph, model, outline};
 mod agent;
+pub(crate) mod agent_type;
 mod budget;
 pub(crate) use budget::Usage;
 pub(crate) mod cards;
+mod composition;
 pub(crate) mod definitions;
 pub(crate) use store::migrate_files;
 pub(crate) mod executor;
-mod graph;
 mod hooks;
 pub(crate) mod isolation;
 mod limits;
-mod model;
+pub(crate) mod native;
 pub use model::RunStatus;
-mod outline;
 pub(crate) mod results;
 mod run;
 mod schedule;
-mod script;
+use codync_workflow::script;
 mod script_child;
 pub(crate) mod script_journal;
 mod script_live;
@@ -28,10 +29,10 @@ mod source;
 mod store;
 mod tools;
 mod upgrade;
-mod walk;
 pub(crate) mod worker;
 pub(crate) use upgrade::migrate_scripts;
 
+pub(crate) use agent::record_executor;
 pub use agent::{begin as agent_begin, mark_started as agent_mark_started, output_schema, session_slot};
 pub use graph::{BotState, validate};
 pub use hooks::receive as receive_hook;

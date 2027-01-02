@@ -15,6 +15,7 @@ pub mod files;
 mod import;
 mod projects;
 mod tools;
+pub(crate) use tools::{Speaker, section, speaker};
 pub mod turns;
 
 pub use api::call;
@@ -461,7 +462,7 @@ mod tests {
     }
 
     fn bot(id: &str) -> BotConfig {
-        serde_json::from_value(serde_json::json!({"id": id, "name": "Fixer", "backend": "claude", "cwd": "/tmp"}))
+        serde_json::from_value(serde_json::json!({"id": id, "name": "Fixer", "backend": "claude", "cwd": "/nowhere"}))
             .unwrap()
     }
 

@@ -3,13 +3,16 @@
 //! limit rests until the reset time the agent reported (`usage`); other failures rest longer each time in a row.
 //! Kept in `kv` (`rest.<login>`, see `login`), so a host restart remembers them.
 //!
-//! One model's own limit (Claude Code's weekly Opus limit, or a limit of a model the chain has another step on the
-//! login for) rests only that model on the login (`model`): its other models still answer. A login that fails again right after its rest ended rests at least twice as long as before,
-//! so it doesn't flap (`flap`).
+//! What stops one model alone (Claude Code's weekly Opus limit, a limit of a model the chain has another step on the
+//! login for, or anything of another provider's in OpenCode) rests only that model on the login (`model`): its other
+//! models still answer. A login that fails again right after its rest ended rests at least twice as long as before, so
+//! it doesn't flap (`flap`). A limit the provider resets early ends its rest then (`early`).
 
+mod early;
 mod flap;
 mod model;
 
+pub use early::{Check, has_room};
 pub use flap::{note_return, returning};
 pub use model::{clear_model, clear_refused, model_key, model_resting, model_rests, record_model};
 
@@ -33,7 +36,10 @@ const SIGNED_OUT: i64 = 60 * MINUTE;
 /// Signed out of one it can't sign in to (not in `backends::HARNESSES`), or the key of one of its providers refused:
 /// only the user outside Codync helps, so look again soon.
 const SIGNED_OUT_ELSEWHERE: i64 = 10 * MINUTE;
+/// It didn't start, or said nothing for long.
 const NOT_STARTING: i64 = 5 * MINUTE;
+/// A usage window this full is used up (`models_chain::model_limited`'s).
+pub const USED_UP: f64 = 99.5;
 /// How long before an outage was found its failures count as its own: the agents retry for minutes first.
 const OUTAGE_LEAD: i64 = 30 * MINUTE;
 
@@ -50,6 +56,9 @@ pub struct Rest {
     /// It failed again right after its last rest ended, so this one is at least twice that long.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flapped: bool,
+    /// The model whose own weekly window can hold this login alongside the shared limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    family: Option<Family>,
 }
 
 const PREFIX: &str = "rest.";
@@ -76,12 +85,24 @@ pub fn get(store: &Store, login: &str, now: i64) -> Option<Rest> {
     saved(store, login).filter(|rest| rest.until > now)
 }
 
+#[cfg(test)]
+pub fn record(store: &Store, login: &str, reason: Reason, now: i64, resets_at: Option<i64>) -> Option<Rest> {
+    record_for(store, login, reason, now, resets_at, None)
+}
+
 /// Records that `login` couldn't answer for `reason` at `now`. `resets_at`: when its usage limit resets, if it
 /// said. A model the agent lacks is the bot's setup, not the agent's, so it doesn't rest the agent.
-pub fn record(store: &Store, login: &str, reason: Reason, now: i64, resets_at: Option<i64>) -> Option<Rest> {
+pub fn record_for(
+    store: &Store,
+    login: &str,
+    reason: Reason,
+    now: i64,
+    resets_at: Option<i64>,
+    family: Option<Family>,
+) -> Option<Rest> {
     let (wait, failures) = wait(saved(store, login), login, reason, now, resets_at)?;
     let (wait, flapped) = flap::lengthen(store, login, now, wait);
-    let rest = Rest { until: now + wait, reason, failures, since: now, flapped };
+    let rest = Rest { until: now + wait, reason, failures, since: now, flapped, family };
     save(store, &key(login), &rest);
     Some(rest)
 }
@@ -97,7 +118,7 @@ fn wait(before: Option<Rest>, login: &str, reason: Reason, now: i64, resets_at: 
         Reason::OutOfCredits => OUT_OF_CREDITS,
         Reason::SignedOut if codync_agent::backends::harness(login::backend_of(login)).is_some() => SIGNED_OUT,
         Reason::SignedOut | Reason::ProviderAuth => SIGNED_OUT_ELSEWHERE,
-        Reason::NotStarting => NOT_STARTING,
+        Reason::NotStarting | Reason::Silent => NOT_STARTING,
         Reason::RateLimited | Reason::Overloaded => BACKOFF[(failures as usize - 1).min(BACKOFF.len() - 1)],
     };
     Some((wait, failures))
@@ -115,7 +136,8 @@ fn save(store: &Store, key: &str, value: &impl Serialize) {
 pub fn retime(store: &Store, usage: &Usage, now: i64) -> Vec<String> {
     let mut changed = Vec::new();
     for (login, mut rest) in all(store).filter(|(_, r)| r.until > now && r.reason == Reason::UsageLimit) {
-        let Some(resets) = reset_time(usage, login::backend_of(&login), login::login_profile(&login), None, now) else {
+        let Some(resets) = reset_time(usage, login::backend_of(&login), login::login_profile(&login), rest.family, now)
+        else {
             continue;
         };
         if resets != rest.until {
@@ -131,11 +153,16 @@ pub fn retime(store: &Store, usage: &Usage, now: i64) -> Vec<String> {
 pub fn ended_between(store: &Store, after: i64, now: i64) -> Vec<String> {
     let ended = |r: &Rest| r.until > after && r.until <= now;
     let own = all(store).filter(|(_, r)| ended(r)).map(|(login, _)| login);
-    let models = model::all(store).into_iter().filter(|(_, r)| ended(r)).map(|(login, _)| login);
+    let models = model::all(store).into_iter().filter(|(.., r)| ended(r)).map(|(login, ..)| login);
     let mut logins: Vec<String> = own.chain(models).collect();
     logins.sort();
     logins.dedup();
     logins
+}
+
+/// A login shares its limits across models, except for the weekly window of each model family.
+fn holds_login(family: Option<Family>, id: &str) -> bool {
+    !models_chain::is_scoped(id) || Some(id) == family.and_then(Family::scoped_window)
 }
 
 /// When the usage limit of `backend`'s login (`login_profile`'s, or the default one's) resets, from the windows it
@@ -150,9 +177,12 @@ pub fn reset_time(
     now: i64,
 ) -> Option<i64> {
     let windows = usage.windows(backend, login_profile)?;
-    let own = family.and_then(Family::scoped_window);
-    let holds = |id: &str| !models_chain::is_scoped(id) || Some(id) == own;
-    windows.iter().filter(|w| w.percent >= 99.5 && holds(&w.id)).filter_map(|w| w.resets_at).filter(|t| *t > now).max()
+    windows
+        .iter()
+        .filter(|w| w.percent >= USED_UP && holds_login(family, &w.id))
+        .filter_map(|w| w.resets_at)
+        .filter(|t| *t > now)
+        .max()
 }
 
 /// Agent `backend`'s accounts on one login (`login_profile`'s, or the computer's own, which a command of its own
@@ -170,14 +200,20 @@ pub fn signed_out(store: &Store, backend: &str, login_profile: Option<&str>) -> 
 }
 
 /// The network, down since `since`, is back: the rests it caused end (an overload or a start failure from about then;
-/// a network failure reads as either). The logins whose rest ended.
+/// a network failure reads as either), a login's or one of its models'. The login of each, in order: one twice where
+/// two of its models rested.
 pub fn end_outage(store: &Store, since: i64) -> Vec<String> {
     let now = crate::store::now_ms();
     // A signed-out rest stays: a sign-in ends it (`signed_in`).
-    let caused =
-        |r: &Rest| r.reason.may_be_network() && r.reason != Reason::SignedOut && r.since >= since - OUTAGE_LEAD;
-    let logins: Vec<String> = all(store).filter(|(_, r)| r.until > now && caused(r)).map(|(login, _)| login).collect();
-    logins.into_iter().filter(|login| clear(store, login)).collect()
+    let caused = |r: &Rest| {
+        let network = r.reason.may_be_network() && r.reason != Reason::SignedOut;
+        network && r.until > now && r.since >= since - OUTAGE_LEAD
+    };
+    let own: Vec<String> = all(store).filter(|(_, r)| caused(r)).map(|(login, _)| login).collect();
+    let models = model::clear_where(store, |_, r| caused(r));
+    let mut logins: Vec<String> = own.into_iter().filter(|login| clear(store, login)).chain(models).collect();
+    logins.sort();
+    logins
 }
 
 /// The agent answered (or the user asked for it again): its rest and backoff are over. Whether it was resting.
@@ -203,19 +239,22 @@ mod tests {
         record(&store, "claude", Reason::Overloaded, now - 10_000, None);
         record(&store, "gemini", Reason::NotStarting, now - MINUTE, None);
         record(&store, "codex", Reason::UsageLimit, now - MINUTE, Some(now + 60 * MINUTE));
-        let long_before = Rest {
-            until: now + MINUTE,
-            reason: Reason::Overloaded,
-            failures: 4,
-            since: now - 50 * MINUTE,
-            flapped: false,
-        };
-        save(&store, &key("qwen"), &long_before);
-        let mut ended = end_outage(&store, now - 2 * MINUTE);
-        ended.sort();
-        assert_eq!(ended, ["claude", "gemini"], "a usage limit stays, and so does a rest from long before");
+        let old = record(&store, "qwen", Reason::Overloaded, now - 50 * MINUTE, None).expect("rests");
+        save(&store, &key("qwen"), &Rest { until: now + MINUTE, failures: 4, ..old });
+        for (model, reason) in [
+            ("gateway/glm", Reason::Overloaded),
+            ("gateway/qwen", Reason::Overloaded),
+            ("gateway/used-up", Reason::UsageLimit),
+        ] {
+            record_model(&store, "opencode", model, reason, now - 10_000, None);
+        }
+        let ended = end_outage(&store, now - 2 * MINUTE);
+        let each = ["claude", "gemini", "opencode", "opencode"];
+        assert_eq!(ended, each, "one per rest; a usage limit stays, and so does a rest from long before");
         assert!(get(&store, "claude", now).is_none());
         assert!(get(&store, "codex", now).is_some());
+        let models: Vec<String> = model_rests(&store, "opencode", now).into_iter().map(|(model, _)| model).collect();
+        assert_eq!(models, ["gateway/used-up"], "one model's rest ends as its login's would");
     }
 
     #[test]

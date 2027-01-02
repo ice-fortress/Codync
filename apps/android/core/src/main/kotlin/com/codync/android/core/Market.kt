@@ -11,6 +11,9 @@ import kotlinx.serialization.SerialName
     /** The sign-in ended or the server refused the saved key: Reconnect (older hosts leave it out). */
     val needsReconnect: Boolean = false, val health: ConnectorHealth? = null) {
     val needsSignIn: Boolean get() = auth == "signedOut"
+    /** Whether Connect opens the sign-in page: it never signed in, or its server refused the sign-in it holds, which
+     *  checking it again can't mend. */
+    val connectSignsIn: Boolean get() = needsSignIn || (auth == "signedIn" && needsReconnect)
     /** How it signs in, as `connectorDetails` names it: `oauth`, `key` (saved keys) or `none`. */
     val signIn: String get() = when {
         auth == "signedIn" || auth == "signedOut" -> "oauth"
@@ -55,6 +58,24 @@ data class PluginListing(val connectors: List<InstalledConnector>, val skills: L
     /** The id it has once installed: the host's, or its lowercased folder from a host before 2.56.2. */
     val installedSkillId: String get() = installedId ?: source.lowercase()
 }
+
+/** The agents the Extensions page lists whose names hold [query]: on the computer, ready to be set up there, or in the catalog. */
+fun List<AgentBackend>.marketAgents(query: String): List<AgentBackend> =
+    filter { (it.available || it.installed || it.curated) && it.name.contains(query, ignoreCase = true) }
+
+/** Where an agent stands on the computer, as its card and the search say it. [install]: its install's latest run there. */
+fun AgentBackend.marketStatus(install: AgentSetup?): String =
+    // A failed run says so until the agent is there after all.
+    install?.takeIf { it.isLive || !installed }?.statusPhrase ?: when {
+        !installed && curated -> "Not installed"
+        needsNode -> "Needs Node.js"
+        !installed -> "Sets up on first use"
+        signedIn == false -> "Not signed in"
+        else -> "Installed"
+    }
+
+/** The skills whose name or description holds [query]. */
+fun List<MarketSkill>.matching(query: String): List<MarketSkill> = filter { it.name.contains(query, true) || it.description.contains(query, true) }
 
 /** Registry metadata stays in memory. The Extensions tabs scroll through it. */
 data class CatalogPage<T>(val items: List<T> = emptyList()) {

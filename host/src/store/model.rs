@@ -518,11 +518,14 @@ pub const GROUP_CHAT_PREFIX: &str = "groupchat-";
 /// A thread bot started before this release keeps the id it had: its transcript, session and cards are keyed by it.
 const OLD_THREAD_PREFIX: &str = "task-";
 
+/// SQL for "`column` is a thread bot's id", without parentheses of its own.
+pub(super) fn thread_ids(column: &str) -> String {
+    format!("{column} GLOB '{THREAD_PREFIX}*' OR {column} GLOB '{OLD_THREAD_PREFIX}*'")
+}
+
 /// SQL for "`column` is a side row's id" ([`is_side_id`]), for the queries that keep them and their transcripts apart.
 pub(super) fn side_ids(column: &str) -> String {
-    format!(
-        "({column} GLOB '{THREAD_PREFIX}*' OR {column} GLOB '{OLD_THREAD_PREFIX}*' OR {column} GLOB '{GROUP_CHAT_PREFIX}*')"
-    )
+    format!("({} OR {column} GLOB '{GROUP_CHAT_PREFIX}*')", thread_ids(column))
 }
 
 /// Whether `id` is a side row's: a row a bot runs beside its own chat (a task's thread, or its chat in a group), with
@@ -591,6 +594,11 @@ impl BotConfig {
     /// `thread_of` is the bot, as for every side row; the thread it speaks for is in its id.
     pub fn is_thread_side(&self) -> bool {
         self.is_group_chat() && is_thread_side_id(&self.id)
+    }
+
+    /// The thread this row is, or speaks for as its side session; any other row's own id.
+    pub fn thread_id(&self) -> &str {
+        group_chat_member(&self.id).filter(|_| self.is_thread_side()).unwrap_or(&self.id)
     }
 
     /// A thread whose cards go to its bot's chat, where only a press answers them (a message in the thread answers them

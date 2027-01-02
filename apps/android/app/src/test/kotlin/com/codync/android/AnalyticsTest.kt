@@ -6,6 +6,7 @@ import com.codync.android.core.HostError
 import com.codync.android.core.PairingProblem
 import com.codync.android.core.VoiceFailureKind
 import com.codync.android.core.VoiceStuck
+import com.codync.android.design.KeyboardGesture
 import com.codync.android.design.LightGlassReason
 import java.io.IOException
 import kotlinx.serialization.json.JsonObject
@@ -101,15 +102,36 @@ class AnalyticsTest {
         }
         assertEquals("connector_detail_opened", AnalyticsEvent.ConnectorDetailOpened(ConnectorFrom.Chat, ConnectorState.NeedsRuntime).name)
         assertEquals("""{"from":"chat","state":"needs_runtime"}""", json(AnalyticsEvent.ConnectorDetailOpened(ConnectorFrom.Chat, ConnectorState.NeedsRuntime)))
+        assertEquals("drawer_used", AnalyticsEvent.DrawerUsed(DrawerList.Bots, DrawerOpening.Swipe, DrawerEnd.Row).name)
+        assertEquals("""{"list":"bots","by":"swipe","ended":"row"}""", json(AnalyticsEvent.DrawerUsed(DrawerList.Bots, DrawerOpening.Swipe, DrawerEnd.Row)))
+        assertEquals("""{"list":"threads","by":"button","ended":"new"}""", json(AnalyticsEvent.DrawerUsed(DrawerList.Threads, DrawerOpening.Button, DrawerEnd.New)))
+        assertEquals("tabs_slid", AnalyticsEvent.TabsSlid(true).name)
+        assertEquals("""{"picked":false}""", json(AnalyticsEvent.TabsSlid(false)))
+        assertEquals("new_thread_opened", AnalyticsEvent.NewThreadOpened(NewThreadPlace.Tab).name)
+        assertEquals("""{"by":"tab"}""", json(AnalyticsEvent.NewThreadOpened(NewThreadPlace.Tab)))
+        assertEquals("thread_gone", AnalyticsEvent.ThreadGone(AwaitedThread.Notification).name)
+        assertEquals("""{"from":"notification"}""", json(AnalyticsEvent.ThreadGone(AwaitedThread.Notification)))
+        assertEquals("""{"from":"search","state":"connected"}""", json(AnalyticsEvent.ConnectorDetailOpened(ConnectorFrom.Search, ConnectorState.Connected)))
+        assertEquals("more_searched", AnalyticsEvent.MoreSearched(MoreSearch.Skill).name)
+        assertEquals("""{"outcome":"skill"}""", json(AnalyticsEvent.MoreSearched(MoreSearch.Skill)))
+        assertEquals("""{"outcome":"failed","error":"unreachable"}""", json(AnalyticsEvent.MoreSearched(MoreSearch.Failed, MoreSearchError.Unreachable)))
+        assertEquals("group_placed", AnalyticsEvent.GroupPlaced(GroupPlacement.Made(chosen = true), computers = 2).name)
+        assertEquals("""{"outcome":"made","chosen":true,"computers":2}""", json(AnalyticsEvent.GroupPlaced(GroupPlacement.Made(chosen = true), computers = 2)))
+        assertEquals("""{"outcome":"blocked","why":"account","computers":3}""",
+            json(AnalyticsEvent.GroupPlaced(GroupPlacement.Blocked(GroupBarrier.Account), computers = 3)))
         assertEquals("connector_connect_tapped", AnalyticsEvent.ConnectorConnectTapped(ConnectorFrom.Extensions, ConnectStep.Setup).name)
         assertEquals("""{"from":"extensions","step":"sign_in"}""", json(AnalyticsEvent.ConnectorConnectTapped(ConnectorFrom.Extensions, ConnectStep.SignIn)))
         assertEquals("connector_connect_finished", AnalyticsEvent.ConnectorConnectFinished(ConnectorFrom.Chat, ConnectOutcome.Connected).name)
         assertEquals("""{"from":"extensions","outcome":"cancelled"}""", json(AnalyticsEvent.ConnectorConnectFinished(ConnectorFrom.Extensions, ConnectOutcome.Cancelled)))
+        assertEquals("connector_sign_in_unopened", AnalyticsEvent.ConnectorSignInUnopened(SignInUnopened.NotStarted).name)
+        assertEquals("""{"reason":"no_browser"}""", json(AnalyticsEvent.ConnectorSignInUnopened(SignInUnopened.NoBrowser)))
         // `error` is only there when the Connect failed.
         assertEquals("""{"from":"extensions","outcome":"failed","error":"sign_in"}""",
             json(AnalyticsEvent.ConnectorConnectFinished(ConnectorFrom.Extensions, ConnectOutcome.Failed(ConnectFailure.SignIn))))
         assertEquals("""{"computers":2,"keys":"moved"}""", json(AnalyticsEvent.SignedOutPairingsMoved(2, MovedKeys.Moved)))
         assertEquals("""{"computers":1,"keys":"rescan"}""", json(AnalyticsEvent.SignedOutPairingsMoved(1, MovedKeys.Rescan)))
+        assertEquals("voice_call_left_chat", AnalyticsEvent.VoiceCallLeftChat.name)
+        assertEquals("{}", json(AnalyticsEvent.VoiceCallLeftChat))
         assertEquals("""{"engine":"gemini","reconnects":1,"stuck":"none","failure":"connection","ready_ms":1200}""",
             json(AnalyticsEvent.VoiceCallQuality(VoiceEngineKind.Gemini, CallQuality.Report(1_200, 1, VoiceStuck.None, VoiceFailureKind.Connection))))
         // An engine that was never ready leaves `ready_ms` out.
@@ -262,5 +284,16 @@ class AnalyticsTest {
     @Test fun lightGlassSaysWhy() {
         val reasons = LightGlassReason.entries.map { JsonObject(AnalyticsEvent.GlassLightened(it).properties).toString() }
         assertEquals(listOf("""{"reason":"battery_saver"}""", """{"reason":"low_memory"}""", """{"reason":"slow_drawing"}"""), reasons)
+    }
+
+    @Test fun `a keyboard that stayed says what should have put it away`() {
+        assertEquals("keyboard_stayed", AnalyticsEvent.KeyboardStayed(KeyboardGesture.Tap).name)
+        val gestures = KeyboardGesture.entries.map { JsonObject(AnalyticsEvent.KeyboardStayed(it).properties).toString() }
+        assertEquals(listOf("""{"by":"tap"}""", """{"by":"drag"}"""), gestures)
+    }
+
+    @Test fun `a cut message box says only that`() {
+        assertEquals("message_box_cut", AnalyticsEvent.MessageBoxCut.name)
+        assertEquals("{}", JsonObject(AnalyticsEvent.MessageBoxCut.properties).toString())
     }
 }

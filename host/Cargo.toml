@@ -1,6 +1,6 @@
 [package]
 name = "codync-host"
-version = "2.67.0"
+version = "2.68.0"
 edition = "2024"
 # iroh (codync-network) needs 1.91.
 rust-version = "1.91"
@@ -11,9 +11,11 @@ repository = "https://github.com/leepokai/Codync"
 
 # The agent, memory and network crates build here; memory is mirrored to its own repository (docs/design/bot-memory.md#packaging).
 [workspace]
-members = ["crates/agent", "crates/browser", "crates/computer", "crates/handoff-derive", "crates/memory", "crates/network", "crates/sandbox", "crates/screen-protocol", "tests/common"]
+members = ["crates/agent", "crates/browser", "crates/computer", "crates/handoff-derive", "crates/memory", "crates/network", "crates/sandbox", "crates/screen-protocol", "crates/schedule", "crates/workflow", "tests/common"]
 
 [dependencies]
+codync-workflow = { path = "crates/workflow" }
+codync-schedule = { path = "crates/schedule" }
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
@@ -34,7 +36,6 @@ codync-screen-protocol = { path = "crates/screen-protocol" }
 # on the crate's default), rustls has no default provider, so `main` installs one.
 codync-network = { path = "crates/network", default-features = false, features = ["tls-aws-lc-rs"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
-croner = "5"
 crossterm = { version = "0.29", features = ["event-stream"] }
 dirs = "7.0.0"
 # A real path without Windows' `\\?\` prefix, as other programs key folders (Codex's trusted projects).
@@ -47,7 +48,6 @@ gethostname = "1.1.0"
 getrandom = "0.4"
 hkdf = "0.13.0"
 httparse = "1.10"
-iana-time-zone = "0.1.65"
 if-addrs = "0.15.0"
 percent-encoding = "2.3"
 portable-pty = "0.9.0"
@@ -68,6 +68,8 @@ ignore = "0.4"
 # 2.0, not newer: boa_engine 0.21 requires icu_normalizer ~2.0.
 icu_normalizer = { version = "2.0", default-features = false, features = ["compiled_data"] }
 shlex = "2.0.1"
+# Already built for tokio; a second handle on a connection, to ask whose it is (`api::Peer`, `local_peer`).
+socket2 = "0.6.5"
 tar = "0.4.46"
 tokio = { version = "1.53.1", features = ["full"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
@@ -90,13 +92,10 @@ resvg = { version = "0.51", default-features = false }
 zip = { version = "9.2.0", default-features = false, features = ["deflate"] }
 listeners = "0.6.1"
 mdns-sd = "0.21.7"
-boa_engine = "0.21.1"
-boa_parser = "0.21.1"
-boa_ast = "0.21.1"
-boa_interner = "0.21.1"
-jsonschema = { version = "0.68.0", default-features = false, features = ["idna"] }
+serde_yaml_ng = "0.10.0"
 
 [dev-dependencies]
+codync-workflow = { path = "crates/workflow", features = ["test-support"] }
 codync-agent = { path = "crates/agent", features = ["test-support", "usage"] }
 codync-network = { path = "crates/network", default-features = false, features = ["test-support"] }
 common = { package = "codync-test-support", path = "tests/common" }
@@ -118,7 +117,7 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 windows-registry = "0.101.0"
 # A project's folder linked into a bot's folder without Developer Mode (agent/project_settings/links.rs).
 junction = { version = "2.1.0", default-features = false }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Power", "Win32_System_ProcessStatus", "Win32_System_Diagnostics_ToolHelp", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_RemoteDesktop", "Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock"] }
 
 [lints]
 workspace = true

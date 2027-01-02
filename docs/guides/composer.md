@@ -1,5 +1,5 @@
 ---
-description: "Read before you change a message box, on any client: its row of buttons, keys, drafts, attachments or queued messages."
+description: "Read before you change a message box or a list over it, on any client: its row of buttons, keys, drafts, attachments, queued messages, or what gives way on a small phone."
 ---
 
 # Composer behavior and regression checks
@@ -13,6 +13,7 @@ the client.
 - [Text and keyboard](#text-and-keyboard)
 - [Attachments](#attachments)
 - [Queued messages](#queued-messages)
+- [On a small phone](#on-a-small-phone)
 - [Draft lifetime](#draft-lifetime)
 - [Verification](#verification)
 
@@ -72,6 +73,12 @@ the client.
   Ctrl/Meta+Enter sends (send state only).
   The terminal uses immediate text layout, with Shift/Alt-Enter (where supported)
   or Ctrl+J for a newline; it has no voice button or graphical inspector animation.
+- After a send the iPhone's box keeps the keyboard, while a chat's box on Android usually closes it (10 of 12 sends of
+  one flow in the cloud, 2026-12-31): its field is off while the phone saves the message (`enabled = !queuing` in
+  `MessageComposer.kt`), and Compose takes the keyboard and the focus from a field that goes off. A save that is over
+  before the box is drawn again never turns it off, and the keyboard stays. A thread's box there (`ThreadComposer`)
+  never turns its field off, so it keeps the keyboard. A tap on a chat's box brings it back: a Maestro flow that needs
+  it up on Android taps first and checks for one of its keys (`project-provider.yaml`).
 
 ## Attachments
 
@@ -92,7 +99,7 @@ menu, ⌘V) or **Paste** in the + menu. To offer Paste, the composer only checks
 whether the clipboard holds an image (`hasImages`, and `changeCount` while the
 field edits: no content read, no paste notice); it never suggests the clipboard
 on its own and attaches nothing until the user pastes. Picking a photo or image file, or taking one with + → Camera
-([the camera card](../features/file-attachments.md#the-camera-card)), uses the same preview.
+([the camera card](../features/file-attachments/camera-card.md)), uses the same preview.
 A draft containing only attachments shows Send, including when another reply is
 running (the message is queued).
 
@@ -115,9 +122,10 @@ so the chat keeps showing that one. An option pressed on a choice card that wait
 *Send now* ([choice cards](../features/chat-messages.md#choice-cards)).
 
 A long queue stays bounded, so the chat keeps its room. The desktop's tray stops at about four and a half rows and the
-phones' scrolling area at 190 pt/dp. When the rows overflow, a caption above them shows the total and a down arrow
-while more rows are below. At the end only the total remains. The oldest row (next to go) stays in view except
-that a message sent from that device scrolls to its new row. The terminal shows at most three rows and counts the rest.
+phones' scrolling area at 190 pt/dp, or sooner [on a small phone](#on-a-small-phone). When the rows overflow, a caption
+above them shows the total and a down arrow while more rows are below. At the end only the total remains. The oldest row
+(next to go) stays in view except that a message sent from that device scrolls to its new row. The terminal shows at most
+three rows and counts the rest.
 
 Each row has icon-only Edit (`pencil`), Send now (`arrow.turn.down.right`) and Remove (`trash`); the terminal has `S`
 (send the oldest now, or with none the answer a choice card waits with), `D` (take back the newest) and `Y` (edit the newest; `E` on a thread's page). On the terminal a host older than
@@ -143,11 +151,41 @@ Right after a Stop, ↑ in the empty box of a bot's own chat with no queued mess
 interrupted (`recallStopped`, desktop and terminal): a [rewind](../features/rewind.md#up-after-a-stop) that answers
 like `recallQueued` and fills the box the same way.
 
+## On a small phone
+
+The phones' box grows with what is typed up to eight lines, then the words scroll in it. On Android it also stops at the
+lower end of the page's header, in a chat, in a thread, on a new thread's page and over an artifact: a small phone's
+keyboard leaves room for fewer lines. Where room is short, this gives way, in this order (`BoxRoom.kt`):
+
+1. the words, down to the line being typed;
+2. the queued messages over the box, down to one row, and that one too where a list needs its room (in one frame, so the
+   chat shows there until the list has grown);
+3. the `/` or the `@` list, down to two rows, or to three in a `/` list with headings, which count as rows;
+4. only then the header, which the box goes on over. A screen too small for that too shows less of the list.
+
+The box doesn't stop at the find bar or a call's bar, just under a chat's header: a long message or a list covers them
+(read in the code, not tried on a phone).
+
+The line being typed and the whole row of buttons always show, but on a screen shorter than the box
+([counted](../reference/analytics-events.md) as `message_box_cut`). On a phone of 360 by 640 dp a keyboard of 312 dp
+leaves 226 dp under the header: a box of one line takes 106 dp of them and leaves a list 114, two bots, or one command and a
+half with what they do under their names, so that list goes on over the header. A new list over the box puts its rows in
+`RowsToScroll`, which says how many it can do with; any other part keeps its whole height. Every part is first asked how
+high it must be, and one in a row how wide at any height: a `Layout` of our own in the box must give a size then too
+(`ChipLabel`).
+
+On the iPhone the header is never reached: the box, the queued messages and the lists get what lies under it together,
+share it evenly and scroll in their parts (`BoxUnderLists.swift`). The box's part is never less than the line being
+typed and the row of buttons, which at the largest text size take more than half of it on an iPhone SE. When a list
+opens and makes the box shorter, its words scroll on to the line being typed (`keepsCaretInView`).
+
 ## Draft lifetime
 
 Text is saved exactly, including leading/trailing whitespace, blank lines and emoji.
 Each chat has its own draft. Switching chats or reopening the client restores its
-text and its attached files. Deleting a bot removes its drafts, files included.
+text and its attached files. Deleting a bot removes its drafts, files included. A new
+thread's box on the phones has one per computer, which can still hold words just sent
+([known limits](../features/work/in-the-apps.md#a-threads-page)).
 
 Desktop stores text in a versioned localStorage record per account context and
 computer, independently of transcript caches. iOS uses its account-scoped
@@ -199,6 +237,12 @@ and removing a capsule, undo, Shift-Return, sending and `/plan`'s capsule in the
 On the iPhone, `ComposerCapsuleTests.swift` puts the real box in a window and presses Backspace twice after `/new `:
 the first takes the space, the second the whole command, out of the box and its saved draft. On both phones the
 `command-chip` Maestro flow picks a skill, erases it, picks it again and sends it with words after it.
+
+`BoxRoomTest.kt` (Android, JVM) checks the order in which a small phone's parts give way, and `SmallPhoneBoxTest.kt`
+(instrumented) the real boxes: a long message in a chat, in a thread and over an artifact; in a chat a long `/` list, an `@`
+in a long message, and queued messages; in a thread a `/` list over its model chip. On the iPhone
+`SmallPhoneBoxTests.swift` opens an `@` list over eight lines, and puts queued messages over the box at the largest text
+size.
 
 `ComposerRowTests.swift` on the iPhone and `ComposerRowTest.kt` on Android (instrumented) lay out the real box and change
 its button from Stop to Call, Send and back: the microphone and its engine menu must not move, and an artifact's box must

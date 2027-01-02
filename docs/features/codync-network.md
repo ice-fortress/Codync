@@ -30,7 +30,8 @@ apps never fetch it again. An invite shows when it stops working (`networkInvite
 offers only what this computer may do to it: the host says so per row (`canRemove`, `canPromote`, from
 `Role::removes` and `Role::promotes` in the crate) and for this computer (`canInvite` from `Role::invites`,
 `canRecover`), so the apps never work out the role rules themselves. `own` marks the
-user's own computers ([network keys](../reference/remote-relay/network-keys.md)).
+user's own computers ([network keys](../reference/remote-relay/network-keys.md)). This computer's own row also gives
+each bot's id (`agents[].bot`, [for groups](groups-across-computers/making-one.md#which-bot-is-which)).
 
 The desktop app adds the computers it manages over SSH without a pasted invite: under each network where this
 computer has `canInvite`, it lists every SSH computer whose own view has no network with the same `key`, and
@@ -57,9 +58,8 @@ paired devices over the encrypted channel): the computers with their roles, pres
 cloud assistants are on (`assistants`) and can reach the computer at all (`assistantsAvailable`: it's in a Codync
 account), its coding agents' sessions (`sessions`) and the account's cloud assistant apps (`cloudAssistants`, which
 phones may rename or forget through `renameAssistant` / `forgetAssistant`; none while the account's cloud can't be
-reached). Never an invite or the recovery code. The **Network** row on the computer's card in Manage computers (and its long-press menu) opens it; it's
-hidden when the host is older (no `network` in the hello) or the computer is in no network, has no cloud assistants
-on that can reach it, no coding agents' sessions and no cloud assistant apps on the account.
+reached). Never an invite or the recovery code. The **Network** card of their [More tab](../design/ui-conventions/phone-more.md) opens it, for
+every computer: one in no network says so, over what the page has without one (sessions, assistants, access rules).
 
 **Live**: the node ticks a change hook (`Node::changes`, a `watch` channel) when members, roles, names, presence or
 offered agents change; the host sends a `network` event (`{"type":"network","network": <networkView>}`) to every
@@ -135,7 +135,8 @@ it, removed admins and recovery: [who may do what](codync-network/who-may-do-wha
   nothing in Codync reports them yet; a computer that doesn't know a kind reads `other`); for the sessions the network
   knocks on, the crate takes it from their `Reach`, and the network view's `agents` carry it too. A listing
   past the limit adds `summary` (bots per computer). What other computers offer is cached for a minute and refreshed
-  in the background; the first listing waits up to 5 s for it. Each hello numbers its
+  in the background; the first listing waits up to 5 s for it, and so does a
+  [group](groups-across-computers.md#joining) that gets a bot not heard of yet. Each hello numbers its
   offer (`edition`: the node's start and a count), so of two that cross on the way the older one never undoes the
   newer; one without a number (an older version) is taken as it comes.
 - `send_message` takes `to: "bot:<id>"`: a bot id, an address name, or `name@computer` (an outside agent's reaches a thread as well, `thread:<taskId>`: [outside parties and threads](conversations.md#an-outside-party-and-a-thread); never the user or a coordinator; `message_bot` until 2.65.0, [the rename](../reference/compatibility.md#outside-agents-tools)). A request to another computer is a letter; the
@@ -150,8 +151,9 @@ it, removed admins and recovery: [who may do what](codync-network/who-may-do-wha
   writes there only this computer's bot reads.
 - Other computers' bots stay out of the apps' bot lists: a phone chats with a computer's own bots, and a bot
   elsewhere is reached by asking a local one. The network screens list them under their computer.
-- A computer that wakes from sleep drops the connections it kept (the others gave them up meanwhile) and opens new
-  ones within seconds, so letters don't wait on a dead one.
+- A computer that wakes from sleep, or whose clock is set forward by over 5 s, drops the connections it kept and opens
+  new ones within seconds. [One that was only busy keeps them](../design/codync-network.md#how-two-computers-reach-each-other),
+  up to 30 s of silence.
 - A letter to a computer that is away waits in the sender's outbox for up to a day, and so does one for a computer
   that has started but not offered its bots yet (it answers *later*; offering them calls everyone back). Letters
   reach a computer in the order sent, an answer that ends a request first. One from a held turn waits only behind others from held turns and
@@ -164,7 +166,7 @@ it, removed admins and recovery: [who may do what](codync-network/who-may-do-wha
   reaches holds its own **Limit conversation rounds** (off by default, `team::limit::rounds` in `remote::requested`,
   [usage brakes](usage-limits.md#usage-brakes)), and refuses a letter past it with the reason. The receiving computer
   enforces its own budgets: a burst of 5 messages per pair of agents then one every 2 minutes, and
-  [per computer](../design/codync-network.md#how-two-computers-reach-each-other) 100 then one every 15 s, the same words twice in 10 minutes refused. (Before 2.65.0 the network also stopped a chain after 8 handoffs, `guard::MAX_HOPS`; an older
+  [per computer](../design/codync-network.md#how-two-computers-reach-each-other) 100 then one every 15 s, the same words twice in 10 minutes refused. At the pair limit a verified final reply waits in the sender’s outbox for up to a day. Other messages over that limit are refused. (Before 2.65.0 the network also stopped a chain after 8 handoffs, `guard::MAX_HOPS`; an older
   computer keeps doing so until it updates.) A letter's id is at most 64 bytes, its addresses 256 (40 characters of any script), its body 64 KiB; what another computer
   offers is kept to its first 200 agents, names cut to 80 bytes and descriptions to 1 KiB. A letter that isn't a
   request (a notice, or a reply nobody waits for after a restart) shows as a "Note from …" notice in the bot's chat.
@@ -296,7 +298,7 @@ MCP server runs; the Network page leaves it out, and it can't be offered to othe
   again until the hour's count frees up, or it reads them with `check_inbox` itself (`wake_limited` once per held letter). Never for a bot's agent (`CODYNC_BOT`). Its tier is `push` from its first wait; a tier only rises.
 - A Codync bot's agent runs with `CODYNC_BOT` set, so a user-scope `codync` server it loads refuses its calls
   (the bot has its team tools).
-- PostHog: `network_session` with `action` (`registered`, `renamed`, `posted`, `read`, `answered`, `asked`, `ask_failed`, `expired`, `dropped`, `hooked`, `told`, `pushes`, `pushed`, `wake_limited`, `push_failed`) and `kind`, with `named` on `registered` (whether the client named itself) ([catalog](../reference/analytics-events.md)).
+- PostHog: `network_session` with `action` (`registered`, `renamed`, `posted`, `read`, `answered`, `asked`, `ask_failed`, `expired`, `dropped`, `hooked`, `told`, `pushes`, `pushed`, `wake_limited`, `push_failed`, `acked`, `redelivered`, `reply_lost`) and `kind`, with `named` on `registered` (whether the client named itself) ([catalog](../reference/analytics-events.md)).
 - **In the apps** (`networkView`'s `sessions`, `Sessions::listed`): the sessions not temporary and seen in the last
   week or named by a rule, each with its address, title, kind and logo (`registry`), tier, last call (`seen`) and
   `state`: `working`/`idle` where its agent says (Claude Code's registry, unless the process it names is gone),
@@ -306,7 +308,7 @@ MCP server runs; the Network page leaves it out, and it can't be offered to othe
   read again off the async workers when `networkView` is asked and every 10 s while the host runs
   (`api::follow_live`, so a page left open follows its sessions), and a change is a
   `network` event; so is a new session, a new title or a rename. Every client shows them on its Network page
-  (desktop `SessionsCard`, for its own computer only; iPhone and Android `NetworkSheet`, for the computer open;
+  (desktop `SessionsCard`, for its own computer only; iPhone and Android `NetworkPage`, for the computer open;
   TUI network sheet): the older ones fold under "Older sessions: N" (the TUI lists them dimmed after the others as
   far as room allows, then "More sessions: N"). A dot shows running; words only for working and idle. The rule
   pickers (desktop, TUI) offer this computer's sessions as targets, with the levels the host sends with each
@@ -347,7 +349,7 @@ and nothing new crosses the wire beyond a refusal's reason.
   rule added while a request runs doesn't strand it: only from that computer, only to that agent, and only until
   the answer that says how it ended (`meta`). Each network's rules are its rows of the [access rules](#access-rules),
   which its node gets when it starts and after every change (`Node::set_rules`, so the crate is unchanged);
-  `networkView` shows them as each network's `rules` too, so older apps list them.
+  `networkView` shows them as each network's `rules` too, which every client lists.
 - The master switches stay at the computer: being in a network, and the access rules.
 
 ## Access rules
@@ -426,8 +428,8 @@ rows `{from, to, access}`, the first that matches deciding, within a kind rows n
   replaces one network's rows, sets its default, or both. Every change to the table (the bot switch, an app's level or
   revoke, a deleted bot) ends in `access::api::applied`: the nodes' rules, the cloud status's `assistants`, and a
   `network` event, so every open client reads the table again. Phones show the table read-only on the Network page.
-- **Older apps**: the host still sends `assistants` (any cloud row above `deny`), each bot's `reachableByAssistants`
-  and each network's `rules`, and takes `setAssistants`: off puts the
+- **Older apps**: the host still sends `assistants` (any cloud row above `deny`) and each bot's `reachableByAssistants`,
+  and takes `setAssistants`: off puts the
   cloud rows aside (kv `access_rules_aside`, `access/switches.rs`) and leaves `cloud:* → * deny`; on brings them
   back, or adds `cloud:* → * auto` when none let anyone in. Leaving the account, or moving to another, drops what
   waits aside too. An older app shows `read` as Deny.
@@ -439,8 +441,8 @@ rows `{from, to, access}`, the first that matches deciding, within a kind rows n
 - Clients: the cloud, session and app rows in one card, **Who may do what here**, each network's rows in its own
   card. Desktop Network page (`AccessRulesCard`, `AccessRuleSheet`: level, From, To bot); terminal UI MCP access sheet
   (cloud and session rows: ←/→ level, `a` adds one with the same three fields, `x` deletes one) and network sheet
-  (each network's rows, saved with `setNetworkRules`); both also list and change the defaults (the desktop's restore button, `d` in the terminal UI); iPhone and Android `NetworkSheet` (read-only, the defaults too), whose Network
-  page also shows when the table holds a rule of the user's (any row but one the host marks `default`), or this computer's own row was changed. An app has
+  (each network's rows, saved with `setNetworkRules`; [one that names nobody says so](codync-network/rules-that-name-nobody.md)); both also list and change the defaults (the desktop's restore button, `d` in the terminal UI); iPhone and Android `NetworkPage` (read-only, the defaults too), a card of their
+  [More tab](../design/ui-conventions/phone-more.md), there for every computer. An app has
   one level on the clients (its row to any bot); a row for an app on one bot comes only from the API, and the desktop
   card deletes it.
 - **The defaults on the clients** come after the user's rules, marked **Default**, or **Default: …** with the level they
@@ -546,8 +548,8 @@ Planned in order, with what each step touches: [what's left](../plans/codync-net
 - Clients: desktop `apps/desktop/src/renderer/views/settings/NetworkSection.tsx` (+ `NetworkCard.tsx`,
   `NetworkSheets.tsx`, `RuleSheet.tsx`, `store/network.ts`) and the bot editor's Activity section in `views/bots/BotEditorView.tsx`;
   terminal `host/src/tui/manage/network.rs` (+ `network_setup.rs`, `network_rules.rs`) and `view/network.rs`
-  (+ `view/network_rules.rs`); iPhone `apps/ios/Kit/Sources/CodyncUI/NetworkSheet.swift`; Android
-  `apps/android/app/.../NetworkSheet.kt`.
+  (+ `view/network_rules.rs`); iPhone `apps/ios/Kit/Sources/CodyncUI/NetworkPage.swift`; Android
+  `apps/android/app/.../NetworkPage.kt`.
 - `host/src/chat/team/remote.rs`, `directory.rs`: requests and replies across computers, `list_bots`;
   `assistant.rs`: the cloud assistant and agents that aren't bots (`codync-host mcp network`, `agentCall`).
 - `host/src/network_cli.rs`: `codync-host network`.

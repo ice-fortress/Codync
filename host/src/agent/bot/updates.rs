@@ -44,6 +44,15 @@ pub(super) fn permission_card(permission: &Permission, title: &str, cwd: &str, h
     card
 }
 
+/// Whether `option` (none: dismissed) allows what approval `card` asks.
+pub(crate) fn allows(card: &Entry, option: Option<&str>) -> bool {
+    card.data["options"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|o| o["optionId"].as_str() == option && o["kind"].as_str().is_some_and(|kind| kind.starts_with("allow")))
+}
+
 impl Actor {
     pub(super) async fn on_incoming(&mut self, inc: Option<Incoming>) {
         if inc.as_ref().is_some_and(|inc| self.begins_untold(inc)) {
@@ -67,6 +76,9 @@ impl Actor {
                 } else if !self.on_session_wide(&update).await {
                     self.on_update(update.event);
                 }
+            }
+            Some(Incoming::OwnTurn { session, kind, answered }) => {
+                self.own_turn_comes(session.as_deref(), kind, answered);
             }
             Some(Incoming::Notification { .. }) => {}
             Some(Incoming::Request(request)) if self.turn.is_some() => match request.permission() {
@@ -138,14 +150,12 @@ impl Actor {
 
     pub(super) fn on_update(&mut self, event: Event) {
         let message = matches!(event, Event::Text { .. });
-        if message {
-            self.untold_says_more();
-        }
-        self.heard = Instant::now();
-        // A reply means Codex has saved the prompt. Don't wait for a long-running tool or the end of the turn.
-        if matches!(event, Event::Text { .. } | Event::Thought { .. } | Event::ToolStarted(_)) {
+        if message || matches!(event, Event::Thought { .. } | Event::ToolStarted(_)) {
+            self.untold_goes_on();
+            // A reply means Codex has saved the prompt. Don't wait for a long-running tool or the end of the turn.
             self.file_codex_session();
         }
+        self.heard = Instant::now();
         let turn = self.turn.unwrap_or(0);
         if let Event::ToolStarted(call) | Event::ToolUpdated(call) = &event {
             self.scripts.hear(call);
@@ -154,6 +164,10 @@ impl Actor {
         // Kilo says nothing more once the user refused a call.
         let failed = matches!(&event, Event::ToolUpdated(call) if call.status.as_deref() == Some("failed"));
         let works = message || matches!(event, Event::Thought { .. } | Event::ToolStarted(_) | Event::ToolUpdated(_));
+        // Counts of what it uses, its options and commands may come from an agent that hangs.
+        if works || matches!(event, Event::Plan { .. } | Event::Compaction(_) | Event::ModelCall(_)) {
+            self.agent_moved();
+        }
         match event {
             Event::Text { text, notice } => {
                 if let Some(error) =
@@ -214,15 +228,16 @@ impl Actor {
                 mark_bookkeeping(&self.cfg, &mut data);
                 crate::chat::memory::turns::touched(&self.hub, &self.cfg, &data);
                 let working = activity(&data).to_owned();
-                if let Some(e) = self.add_said(EntryKind::Tool, turn, data)
-                    && self.tools.insert(tool_id, e.id).is_some()
-                {
-                    let properties = json!({"agent": self.cfg.backend});
-                    crate::analytics::capture(
-                        &self.hub,
-                        crate::analytics::Event::ToolCardRepeated,
-                        properties.as_object().cloned().unwrap_or_default(),
-                    );
+                if let Some(e) = self.add_said(EntryKind::Tool, turn, data) {
+                    self.keep_texts(&tool_id, call.input, call.content.as_deref(), &e);
+                    if self.tools.insert(tool_id, e.id).is_some() {
+                        let properties = json!({"agent": self.cfg.backend});
+                        crate::analytics::capture(
+                            &self.hub,
+                            crate::analytics::Event::ToolCardRepeated,
+                            properties.as_object().cloned().unwrap_or_default(),
+                        );
+                    }
                 }
                 self.set_activity(&working);
             }
@@ -231,6 +246,13 @@ impl Actor {
                 if let Some(sid) = self.turn_session.clone() {
                     self.on_context(&sid, event);
                 }
+            }
+            Event::Other(data) if data["sessionUpdate"] == "_claude_checklist_unreadable" => {
+                crate::analytics::capture(
+                    &self.hub,
+                    crate::analytics::Event::ClaudeChecklistUnreadable,
+                    serde_json::Map::new(),
+                );
             }
             Event::Plan { entries } => {
                 let data = json!({"entries": entries, "author": self.author()});
@@ -333,6 +355,7 @@ impl Actor {
         crate::chat::memory::turns::touched(&self.hub, &self.cfg, &e.data);
         let working = (e.data["status"] == "in_progress").then(|| activity(&e.data).to_owned());
         self.hub.set_entry(&entry_id, &e.data);
+        self.keep_texts(&call.id, call.input, call.content.as_deref(), &e);
         self.note_failed(&call.id, &e.data);
         if let Some(working) = working {
             self.set_activity(&working);
@@ -620,11 +643,7 @@ impl Actor {
         let status = if option_id.is_some() { "answered" } else { "cancelled" };
         let _ = request.choose(option_id.as_deref()).await;
         if let Some(mut e) = self.hub.store.entry(entry_id) {
-            let allows = e.data["options"].as_array().into_iter().flatten().any(|o| {
-                o["optionId"].as_str() == option_id.as_deref()
-                    && o["kind"].as_str().is_some_and(|k| k.starts_with("allow"))
-            });
-            if let Some(call) = e.data["toolCallId"].as_str().filter(|_| allows) {
+            if let Some(call) = e.data["toolCallId"].as_str().filter(|_| allows(&e, option_id.as_deref())) {
                 self.allowed.insert(call.to_owned(), Allowed { card: e.id.clone(), end: String::new() });
             }
             e.data["status"] = status.into();

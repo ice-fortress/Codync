@@ -12,6 +12,16 @@ const api = (method, body) => {
   return json(res.body)
 }
 
+/** Waits until `check()` holds, for at most 90 s. */
+const until = (check, what) => {
+  for (let tries = 0; tries < 450; tries++) {
+    if (check()) return
+    const end = Date.now() + 200
+    while (Date.now() < end) {} // the script has no sleep; a busy wait of at most 90 s
+  }
+  throw new Error(what)
+}
+
 if (typeof CLEANUP !== 'undefined') {
   const made = output.made || []
   if (made.length) {
@@ -22,7 +32,7 @@ if (typeof CLEANUP !== 'undefined') {
   for (const id of made) api('deleteBot', { botId: id })
 } else {
   // Each phone's shard makes its own pair on the one host.
-  const run = Math.random().toString(36).slice(2, 6)
+  const run = String(Math.random()).slice(2, 6)
   const make = (name) => api('createBot', {
     name, backend: 'custom', command: `python3 -X utf8 -u '${TEAM_AGENT}' --report --topic=Release`, connectors: [], skills: [], notify: false,
   }).bot
@@ -34,4 +44,7 @@ if (typeof CLEANUP !== 'undefined') {
   output.receiver = receiver.name
   output.answer = `looks good ${run}`
   api('send', { botId: sender.id, text: `DELEGATE ${receiver.id} ANSWER ${output.answer}` })
+  // While they work, their rows trade places in the list, and a tap on one lands on the other.
+  const answered = () => api('history', { botId: sender.id, limit: 20 }).entries.some((e) => e.kind === 'agent' && e.data.text === `Relayed: ${output.answer}`)
+  until(() => answered() && output.made.every((id) => api('updateBot', { id }).bot.status === 'idle'), 'the answer never came back')
 }

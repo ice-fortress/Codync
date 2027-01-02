@@ -1,6 +1,5 @@
 package com.codync.android.design
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
@@ -40,7 +39,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.node.Ref
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -53,15 +54,18 @@ val LocalDismissModal = staticCompositionLocalOf<() -> Unit> { {} }
 
 /**
  * The iOS sheet at its large detent: slides up over a dimmed app, a grabber on top, and
- * drags down to close (also from content scrolled to its top). Content titles itself with
- * `ModalHeader` and closes with `LocalDismissModal`.
+ * drags down to close (also from content scrolled to its top; the first drag while something is
+ * typed only puts the keyboard away). The keyboard of the page under it goes as it opens, as iOS
+ * puts it away. Content titles itself with `ModalHeader` and closes with `LocalDismissModal`.
  */
 @Composable fun CodyncSheet(isPresented: Boolean, onDismiss: () -> Unit, fitted: Boolean = false, content: @Composable () -> Unit) {
     val shown = remember { Animatable(0f) }
     var mounted by remember { mutableStateOf(isPresented) }
+    val focus = LocalFocusManager.current
     LaunchedEffect(isPresented) {
         if (isPresented) {
             mounted = true
+            focus.clearFocus()
             shown.animateTo(1f, Motion.present())
         } else {
             shown.animateTo(0f, Motion.present())
@@ -70,7 +74,7 @@ val LocalDismissModal = staticCompositionLocalOf<() -> Unit> { {} }
     }
     if (!mounted) return
     val dismiss by rememberUpdatedState(onDismiss)
-    BackHandler(isPresented) { dismiss() }
+    OverlayCloses(isPresented) { dismiss() }
     Overlay { SheetFrame(shown.value, fitted, { dismiss() }, content) }
 }
 
@@ -82,19 +86,22 @@ val LocalDismissModal = staticCompositionLocalOf<() -> Unit> { {} }
 
 /** [item] while it's set, else the last one: what a sheet, dialog or page shows keeps its words while it goes away. */
 @Composable fun <T : Any> lastOf(item: T?): T? {
-    var last by remember { mutableStateOf(item) }
-    if (item != null) last = item
-    return last
+    // Not a state: an object made anew each time, which equals no other, would have the page composed again forever.
+    val last = remember { Ref<T>() }
+    if (item != null) last.value = item
+    return last.value
 }
 
 @Composable private fun SheetFrame(shown: Float, fitted: Boolean, dismiss: () -> Unit, content: @Composable () -> Unit) {
     val dark = LocalDark.current
     val scope = rememberCoroutineScope()
     val drag = remember { Animatable(0f) }
+    val keyboard = LocalKeyboardKeeper.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = with(LocalDensity.current) { maxHeight.toPx() }
         val closeAt = height * 0.25f
         fun release(velocity: Float) {
+            if (keyboard.holdsSheet) return
             scope.launch {
                 if (drag.value > closeAt || velocity > 1600f) dismiss() else drag.animateTo(0f, Motion.layout())
             }
@@ -109,7 +116,7 @@ val LocalDismissModal = staticCompositionLocalOf<() -> Unit> { {} }
                 }
 
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                    if (available.y <= 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                    if (available.y <= 0f || source != NestedScrollSource.UserInput || keyboard.holdsSheet) return Offset.Zero
                     scope.launch { drag.snapTo(drag.value + available.y) }
                     return Offset(0f, available.y)
                 }
@@ -134,7 +141,7 @@ val LocalDismissModal = staticCompositionLocalOf<() -> Unit> { {} }
                 .graphicsLayer { shadowElevation = if (dark) 0f else 24f; shape = SystemShapes.sheet; clip = true }
                 .background(Palette.background)
                 .keepsTaps()
-                .draggable(rememberDraggableState { delta -> scope.launch { drag.snapTo((drag.value + delta).coerceAtLeast(0f)) } },
+                .draggable(rememberDraggableState { delta -> if (!keyboard.holdsSheet) scope.launch { drag.snapTo((drag.value + delta).coerceAtLeast(0f)) } },
                     Orientation.Vertical, onDragStopped = { velocity -> release(velocity) })
                 .nestedScroll(pull)) {
                 CompositionLocalProvider(LocalDismissModal provides dismiss) {

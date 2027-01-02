@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "codync-agent"
-version = "0.9.3"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1152,15 +1152,11 @@ dependencies = [
 
 [[package]]
 name = "codync-host"
-version = "2.67.0"
+version = "2.68.0"
 dependencies = [
  "anyhow",
  "axum",
  "base64 0.23.1",
- "boa_ast",
- "boa_engine",
- "boa_interner",
- "boa_parser",
  "cap-fs-ext",
  "cap-std",
  "chacha20poly1305",
@@ -1174,10 +1170,11 @@ dependencies = [
  "codync-mem",
  "codync-network",
  "codync-sandbox",
+ "codync-schedule",
  "codync-screen-protocol",
  "codync-test-support",
+ "codync-workflow",
  "core-foundation 0.10.1",
- "croner",
  "crossterm",
  "dbus-secret-service",
  "dirs",
@@ -1191,12 +1188,10 @@ dependencies = [
  "hkdf 0.13.0",
  "hmac 0.13.0",
  "httparse",
- "iana-time-zone",
  "icu_normalizer",
  "if-addrs",
  "ignore",
  "image",
- "jsonschema",
  "junction",
  "keyring",
  "libc",
@@ -1217,8 +1212,10 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2 0.11.3",
  "shlex",
+ "socket2",
  "tar",
  "tokio",
  "tokio-stream",
@@ -1239,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "codync-mem"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "regex",
  "rusqlite",
@@ -1251,7 +1248,7 @@ dependencies = [
 
 [[package]]
 name = "codync-network"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1283,6 +1280,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "codync-schedule"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "iana-time-zone",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "codync-screen-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1303,6 +1313,24 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "codync-workflow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "boa_ast",
+ "boa_engine",
+ "boa_interner",
+ "boa_parser",
+ "chrono",
+ "codync-schedule",
+ "jsonschema",
+ "regex",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 
@@ -5812,6 +5840,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_yaml_ng"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b4db627b98b36d4203a7b458cf3573730f2bb591b28871d916dfa9efabfd41f"
+dependencies = [
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde",
+ "unsafe-libyaml",
+]
+
+[[package]]
 name = "serdect"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6810,6 +6851,12 @@ dependencies = [
  "crypto-common 0.2.2",
  "ctutils",
 ]
+
+[[package]]
+name = "unsafe-libyaml"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "673aac59facbab8a9007c7f6108d11f63b603f7cabff99fabf650fea5c32b861"
 
 [[package]]
 name = "untrusted"

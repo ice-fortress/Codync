@@ -429,6 +429,8 @@ public struct Hello: Codable, Sendable {
     public var worktreeFill: Bool?
     /// A thread without a bot gets a folder of its own when none is sent.
     public var threadFolders: Bool?
+    /// A thread the user starts may name its place (`ThreadSetup.place`). Missing on older hosts.
+    public var threadPlace: Bool?
     /// A bot's `maxThreads` may be null: Unlimited shows in its settings. Missing on older hosts.
     public var unlimitedThreads: Bool?
     /// The most a bot's `maxThreads` may be. Missing on older hosts: 6 (`Bot.olderMaxThreads`).
@@ -511,11 +513,12 @@ public struct GroupDraft: Codable, Hashable, Sendable {
         public var id: String
     }
 
-    public init(name: String, description: String = "", members: [String], remote: [RemoteBot]? = nil) {
-        self.name = name
+    /// `remote`: the addresses of the bots of other computers.
+    public init(name: String, description: String = "", members: [String], remote: [String]? = nil) {
+        self.name = OneLine.text(name)
         self.description = description
         self.members = members
-        remoteMembers = remote?.map { Address(id: $0.id) }
+        remoteMembers = remote?.map(Address.init)
     }
 
     public init(_ group: Bot) {

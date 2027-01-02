@@ -3,17 +3,18 @@
 use super::background_work::background_work;
 use super::cmd::Refresh;
 use super::decisions::Picked;
+use super::fallback::KeptTurn;
 use super::opened_servers;
 use super::steer::Otherwise;
 use super::tools_change::{self, Apply, Change as ToolsChange};
 use super::{Actor, CANCEL_GRACE, Cmd, Done, HostTurn, Inflight, Queued, RESUME_PROMPT, Seg};
-use crate::agent::fallback::carry::Change;
+use crate::agent::fallback::carry::{Change, Cut};
 use crate::agent::own_memory;
 use crate::analytics::RebaseCause;
 use crate::chat::group::{GroupTurn, TurnKind};
 use crate::chat::work::{self, Failure, Outcome};
 use crate::chat::{memory, rounds};
-use crate::hub::BotStatus;
+use crate::hub::{BotStatus, Runtime};
 use crate::prompt::{self, NoteKind};
 use crate::store::{Lane, now_ms};
 use anyhow::{Result, anyhow};
@@ -42,6 +43,7 @@ impl Actor {
             }
             Cmd::FolderNotTrusted { name } => self.folder_not_trusted(&name),
             Cmd::KeeperRestarted => self.keeper_restarted().await,
+            Cmd::KeysChanged(login) => self.keys_changed(&login),
             Cmd::FollowUp(id) => self.enqueue(Queued::FollowUp(id), done_tx).await,
             Cmd::WorkflowStep { step_id } => self.enqueue(Queued::WorkflowStep(step_id), done_tx).await,
             Cmd::WorkflowStop { step_id } => self.stop_workflow(&step_id).await,
@@ -91,6 +93,9 @@ impl Actor {
                     self.take_card_down(&card);
                 }
             }
+            Cmd::Decision { entry_id, choice, reply, .. } if self.silence.asks_on(&entry_id) => {
+                self.answer_silence(&choice, reply).await;
+            }
             Cmd::Decision { entry_id, choice, by, reply } => {
                 reply.answer(|| {
                     // `request_decision`'s card is open: a press on it is the asker's next message.
@@ -118,7 +123,7 @@ impl Actor {
                 self.stop_on_the_way(seen);
             }
             Cmd::StopHung { step } => {
-                if self.turn.is_some() && self.queue.is_empty() && work::hung_at(&self.hub, &self.cfg.id, step) {
+                if self.turn.is_some() && work::hung_at(&self.hub, &self.cfg.id, step) {
                     self.hub.end_turn(&self.cfg.id);
                     self.cancel_turn().await;
                 }
@@ -342,8 +347,7 @@ impl Actor {
     pub(super) async fn enforce_turn_turbo_boundary(&mut self) {
         let current = self.conn.as_ref().is_some_and(|c| c.turbo);
         let wanted = super::modes::turbo_process_wanted(&self.cfg, &self.hub, current);
-        let acp = self.conn.as_ref().filter(|c| c.turbo != wanted).map(|c| c.acp.clone());
-        if let Some(acp) = acp {
+        if self.conn.as_ref().is_some_and(|c| c.turbo != wanted) {
             tracing::info!(bot = %self.cfg.id, current, wanted, "retiring an agent process across a Turbo boundary");
             self.forget_row();
             let sid = self.turn_session.clone().or_else(|| self.session_id.clone());
@@ -351,10 +355,13 @@ impl Actor {
                 self.close_reopenable(sid).await;
             }
             self.restart_before_turn = true;
-            acp.kill().await;
-            self.background_lost();
-            self.conn = None;
+            self.kill_agent().await;
         }
+    }
+
+    /// Whether a message of the user's waits for its turn.
+    pub(super) fn message_waits(&self) -> bool {
+        self.queue.iter().any(|q| matches!(q, Queued::User { .. }))
     }
 
     /// Queues `item`, and starts it right away when the bot is free.
@@ -408,6 +415,12 @@ impl Actor {
         }
         // Nor does one whose task waits on what its agent runs in the background: that stops with its agent.
         if self.turn.is_none() && self.cfg.is_thread() && self.runs_in_background() {
+            crate::workflows::native::finish(
+                &self.hub,
+                &self.id(),
+                &self.hub.runtime(&self.id()).background,
+                codync_agent::events::TaskEnd::Stopped,
+            );
             self.hub.set_runtime(&self.id(), |r| r.background.clear());
             self.kill_agent().await;
             self.turn_over(Outcome::Stopped);
@@ -432,14 +445,22 @@ impl Actor {
         }
     }
 
-    /// Stops the running turn only (queued ones stay), or the compaction that runs in place while none does.
+    /// Stops the running turn only (queued ones stay), or what goes on while none does: the compaction that runs in
+    /// place, and the goal whose next round its agent is about to begin (`after_stop`).
     pub(super) async fn cancel_turn(&mut self) {
-        if self.turn.is_none() {
-            return self.stop_in_place().await;
+        self.hold_stop();
+        if self.turn.is_some() {
+            return self.stop_turn().await;
         }
+        self.stop_in_place().await;
+        self.stop_untold().await;
+    }
+
+    /// Stops the running turn, for the user's Stop.
+    pub(super) async fn stop_turn(&mut self) {
         self.stop_requested = true;
-        // A turn already stopping to go on in another mode ends too (`apply_mode`).
-        self.stopped_for_mode = false;
+        // A turn already stopping to go on ends too (`go_on`).
+        self.stopped_to = None;
         // A host that dies from here neither resumes the turn nor takes its agent over: what the user stopped stays
         // stopped. Both are written before the stop goes out.
         self.set_inflight(false);
@@ -449,6 +470,7 @@ impl Actor {
 
     /// Has the agent end the running turn: its open cards go, its process too when it doesn't end in time.
     pub(super) async fn wind_down(&mut self) {
+        self.silence_over(crate::analytics::SilenceEnd::Stopped);
         self.keep_row().await;
         let deadline = *self.cancel_deadline.get_or_insert_with(|| Instant::now() + CANCEL_GRACE);
         self.files.cancel();
@@ -459,8 +481,12 @@ impl Actor {
         self.expire_network_cards();
         crate::actions::turn_stopped(&self.hub, &self.cfg.id);
         self.action_cards.clear();
+        // Its agent never got a prompt to stop (`end_cut_start`).
+        if self.start_cut {
+            return;
+        }
+        self.cancel_running().await;
         if let (Some(c), Some(sid)) = (&self.conn, &self.turn_session) {
-            let _ = c.acp.session(sid).cancel().await;
             let unspoken = self.agent_text.is_empty() && self.tools.is_empty() && matches!(self.seg, Seg::None);
             if unspoken
                 && c.sessions.answers_early_stops_late()
@@ -654,16 +680,30 @@ impl Actor {
             }
             let ids: Vec<String> = batch.iter().map(|(id, _)| id.clone()).collect();
             let text = batch.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n\n");
-            // A handoff waiting in the chat starts a new conversation with this message, as does one already taken
-            // for a turn that couldn't start.
-            if lane == main {
-                self.handoff = self.take_handoff().or_else(|| self.handoff.take());
-            }
-            let manual = if lane == main && batch.len() == 1 { self.manual_rebase(&text).await } else { None };
-            let text = manual.unwrap_or(text);
-            if let Err(e) = self.start_turn(lane, &ids, &text, false, done_tx).await {
-                self.start_error(e, done_tx).await;
-            }
+            self.start_messages(lane, &ids, text, done_tx).await;
+        }
+    }
+
+    /// Starts a turn on the messages `ids`, which say `text`.
+    async fn start_messages(
+        &mut self,
+        lane: Lane,
+        ids: &[String],
+        text: String,
+        done_tx: &mpsc::UnboundedSender<Done>,
+    ) {
+        // Not in the queue any more, and not in a turn yet (`revive`).
+        self.turn_all_entries = ids.to_vec();
+        let in_chat = lane == Lane::main(&self.cfg.id);
+        // A handoff waiting in the chat starts a new conversation with this message, as does one already taken
+        // for a turn that couldn't start.
+        if in_chat {
+            self.handoff = self.take_handoff().or_else(|| self.handoff.take());
+        }
+        let manual = if in_chat && ids.len() == 1 { self.manual_rebase(&text).await } else { None };
+        let text = manual.unwrap_or(text);
+        if let Err(e) = self.start_turn(lane, ids, &text, false, done_tx).await {
+            self.start_error(e, done_tx).await;
         }
     }
 
@@ -773,26 +813,35 @@ impl Actor {
     }
 
     /// Grok Bot's upgrade resume: the previous host process stopped mid-turn, so
-    /// the agent is told, in the same session, to finish without redoing steps.
+    /// the agent is told, in the same session, to finish without redoing steps. A turn no agent had heard yet starts
+    /// again as it was: there is nothing to finish.
     pub(super) async fn resume_interrupted(&mut self, lane: Lane, done_tx: &mpsc::UnboundedSender<Done>) {
         let inflight = Inflight::load(&self.hub.store, &self.cfg.id).map(|turn| turn.under_row_now(&self.hub.store));
         let follow_up = inflight.and_then(|turn| turn.follow_up);
         let hold = inflight.and_then(|turn| turn.hold);
+        // Under way again, which its mark says no more: an actor that breaks here isn't at rest (`revive`).
+        self.turn = self.goes_on.map(|(turn, _)| turn).or_else(|| Some(self.hub.store.max_turn(&lane.chat)));
         self.set_inflight(false);
         self.resume_chain(inflight.map_or(0, |turn| turn.hops));
-        if self.session_id.is_none() {
-            // Its next turn reads what this one had of its records.
-            crate::chat::team::conclusion::read_over(&self.hub, &self.cfg.id, false);
-            self.turn_over(Outcome::Failed(Failure::Restart, work::CUT_OFF.into()));
-            return;
+        let cut_off = self.kept_turn();
+        let unsent = cut_off.as_ref().is_some_and(|turn| turn.unsent);
+        if self.session_id.is_none() && !unsent {
+            let cut = self.goes_on.take().map(|(_, cut)| cut);
+            return self.cut_off_for_good(cut);
         }
         self.turn_carried = hold;
         self.own_row = inflight.is_some_and(|turn| turn.own_row);
-        let prompt = if let Some(chain) = follow_up {
+        if let Some(chain) = follow_up {
             // Still the follow-up's turn: a `(pass)` stays silent and alerts no one, and a follow-up it sets
             // continues the chain it was in.
             self.host_turn = Some(HostTurn::FollowUp);
             self.hub.routines.resume_follow_up(&self.cfg.id, chain);
+        }
+        let cut_off = match cut_off {
+            Some(turn) if unsent => return self.start_unsent(lane, turn, done_tx).await,
+            cut_off => cut_off,
+        };
+        let prompt = if follow_up.is_some() {
             prompt::note(
                 NoteKind::Restart,
                 &format!(
@@ -801,9 +850,12 @@ impl Actor {
                 ),
             )
         } else {
+            if inflight.is_some_and(|turn| turn.own) {
+                self.host_turn = Some(HostTurn::Own);
+            }
             prompt::note(NoteKind::Restart, RESUME_PROMPT)
         };
-        let cut_off = self.kept_turn();
+        let prompt = self.restart_prompt(&lane, cut_off.as_ref(), prompt);
         match self.start_turn(lane.clone(), &[], &prompt, true, done_tx).await {
             // Still the cut-off turn's messages: it moves on as it would have.
             Ok(()) if self.turn.is_some() => self.relay_restored(&lane, cut_off),
@@ -813,6 +865,40 @@ impl Actor {
                 self.relay_restored(&lane, cut_off);
                 self.start_error(e, done_tx).await;
             }
+        }
+    }
+
+    /// The turn that was cut off can't go on, as its agent has no session that knows it. `cut`: what cut it off, for one
+    /// the chat is to hear of.
+    pub(super) fn cut_off_for_good(&mut self, cut: Option<Cut>) {
+        if let Some(cut) = cut {
+            self.tell_lost(cut);
+        }
+        self.rebase_dropped();
+        self.complete_group(Err(anyhow!(crate::store::INTERRUPTED)), false);
+        let why = if cut == Some(Cut::Broke) { work::BROKE } else { work::CUT_OFF };
+        self.turn_over(Outcome::Failed(Failure::Restart, why.into()));
+        self.let_go();
+    }
+
+    /// The turn is over and what it came to told: nothing of it is left running, or says so.
+    pub(super) fn let_go(&mut self) {
+        self.turn = None;
+        // Its next turn reads what this one had of its records.
+        self.end_host_turn(false);
+        self.set_inflight(false);
+        self.hub.end_turn(&self.cfg.id);
+        self.hub.set_runtime(&self.id(), Runtime::rest);
+    }
+
+    /// `turn`, which the last host was starting as it stopped, starts again: its messages, or a follow-up's words.
+    async fn start_unsent(&mut self, lane: Lane, turn: KeptTurn, done_tx: &mpsc::UnboundedSender<Done>) {
+        self.handoff = turn.handoff;
+        if !turn.entries.is_empty() {
+            return self.start_messages(lane, &turn.entries, turn.text, done_tx).await;
+        }
+        if let Err(e) = self.start_turn(lane, &[], &turn.text, false, done_tx).await {
+            self.start_error(e, done_tx).await;
         }
     }
 
@@ -848,7 +934,8 @@ impl Actor {
             let held = self.hub.ceilings.held(&self.cfg.id);
             let hold = held.access().is_ceiling().then_some(held);
             let hops = crate::chat::team::limit::hops(&self.hub, &self.cfg.id);
-            Inflight { started: now_ms(), follow_up, hold, own_row: self.own_row, hops }
+            let own = self.host_turn == Some(HostTurn::Own);
+            Inflight { started: now_ms(), follow_up, own, hold, own_row: self.own_row, hops }
         });
         Inflight::put(&self.cfg.id, turn)
     }
@@ -859,6 +946,7 @@ pub(super) mod turbo_tests {
     use super::*;
     use crate::agent::bot::cache_ttl::Turn;
     use crate::agent::bot::test_support::{SID, TurboFixture, turbo_cfg, turbo_test_actor};
+    use crate::agent::login_profiles::Login;
     use crate::chat::calls::context::tests::hub;
     use crate::chat::team::control::Level;
     use crate::store::rounds::Levels;
@@ -951,7 +1039,7 @@ pub(super) mod turbo_tests {
     }
 
     /// Something of a talk that wakes `actor`'s chat, held to `access`.
-    fn brings(actor: &Actor, access: Access) {
+    pub(in crate::agent::bot) fn brings(actor: &Actor, access: Access) {
         use crate::store::rounds::records::{How, News};
         let news = News { hops: 1, ..News::new(How::Now, "Bo", "It builds.".into(), access) };
         let home = &actor.cfg.id;
@@ -1369,6 +1457,28 @@ pub(super) mod turbo_tests {
         fixture.actor.kill_agent().await;
         fixture.actor.on_cmd(Cmd::RefreshTools(Refresh::Asked), &done_tx).await;
         assert!(hub.store.kv_get(&key).is_none(), "the asked-for connector reaches the reopen");
+    }
+
+    #[tokio::test]
+    async fn changed_keys_wait_for_the_next_turn_of_an_agent_on_that_login() {
+        crate::agent::init_runtime();
+        let dir = fixture_dir("changed-keys");
+        let cfg = turbo_cfg("changed-keys", &dir, None, false);
+        let mut fixture = turbo_test_actor(hub(), cfg, &dir, Access::Allow, Some(false)).await;
+        let (done_tx, _done_rx) = mpsc::unbounded_channel();
+        let own = Login { backend: fixture.actor.cfg.backend.clone(), profile: None };
+        let other_agent = Login { backend: "claude".into(), ..own.clone() };
+        let other_profile = Login { profile: Some("work".into()), ..own.clone() };
+        for elsewhere in [other_agent, other_profile] {
+            fixture.actor.on_cmd(Cmd::KeysChanged(elsewhere), &done_tx).await;
+            assert!(!fixture.actor.restart_before_turn, "not the login it runs on");
+        }
+        fixture.actor.on_cmd(Cmd::KeysChanged(own), &done_tx).await;
+        assert!(fixture.actor.restart_before_turn, "the next turn starts with the new ones");
+        assert!(fixture.actor.conn.is_some(), "a turn that runs keeps its process");
+        let told = crate::analytics::tests::drained(&fixture.actor.hub);
+        let retired = told.iter().filter(|e| e["event"] == "agent_retired").map(|e| &e["properties"]["reason"]);
+        assert_eq!(retired.collect::<Vec<_>>(), ["keys_changed"], "counted for the login it runs on alone");
     }
 
     /// The servers each session request of `log` sent: (method, each server's name and arguments).
@@ -1962,13 +2072,19 @@ pub(super) mod turbo_tests {
     }
 
     /// `update` as the agent says it of the chat's session.
-    fn says(update: &Value) -> Incoming {
+    pub(in crate::agent::bot) fn says(update: &Value) -> Incoming {
         says_of(SID, update)
     }
 
     /// The agent sends `update` of the chat's session while no turn runs in it.
     pub(in crate::agent::bot) async fn hears(actor: &mut Actor, update: Value) {
         actor.on_incoming(Some(says(&update))).await;
+    }
+
+    /// The user writes `text`, which waits in the queue for its turn.
+    pub(in crate::agent::bot) fn writes(actor: &mut Actor, text: &str) {
+        let lane = actor.lane.clone();
+        actor.queue.push_back(Queued::User { lane, entry_id: "m1".into(), text: text.into() });
     }
 
     pub(in crate::agent::bot) fn compaction(status: &str) -> Value {

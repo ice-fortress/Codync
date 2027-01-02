@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { chatWindowMinHeight } from '../../src/shared/chat-layout.ts'
 import { menuCommand, settled, textMenu, visit } from './demo.ts'
 
 // The main screens, each opened from the window as it starts: the Ship room's chat. One line a screen: how a person
@@ -36,9 +37,15 @@ const create = (item: string) => async (page: Page) => {
   await button(page, 'New').click()
   await menuItem(page, item).click()
 }
+/** New group chat with `bots` picked. */
+const newGroup = (...bots: string[]) => async (page: Page) => {
+  await create('New group chat')(page)
+  for (const name of bots) await page.locator('.group-choice', { hasText: name }).click()
+  await expect(page.locator('.group-choice[aria-pressed="true"]')).toHaveCount(bots.length)
+}
 /** One tab of the Extensions page. */
-const extensions = (tab: string) => async (page: Page) => {
-  await rail('extensions')(page)
+const marketplace = (tab: string) => async (page: Page) => {
+  await rail('marketplace')(page)
   await page.getByRole('tab', { name: tab, exact: true }).click()
 }
 /** The canvas fits itself once, as it opens, which may be before a card has grown to hold what the host answers: fitted again. */
@@ -197,7 +204,9 @@ export const screens: Record<string, (page: Page) => Promise<void>> = {
     await button(page, 'Search').click()
   },
   'new-bot': create('New bot'),
-  'new-group': create('New group chat'),
+  'new-group': newGroup(),
+  'new-group-picked': newGroup('Pacer', 'Tester'),
+  'new-group-offline': newGroup('Builder'),
   'import-bots': create('Import bots…'),
   'edit-bot': botMenu('Quill', 'Edit Profile…'),
   'edit-group': botMenu('Ship room', 'Edit Profile…'),
@@ -255,37 +264,48 @@ export const screens: Record<string, (page: Page) => Promise<void>> = {
     await rail('computers')(page)
     await button(page, 'Add SSH computer').click()
   },
-  extensions: rail('extensions'),
-  'extensions-logins': extensions('Login profiles'),
-  'extensions-connectors': extensions('Connectors'),
-  'extensions-skills': extensions('Skills'),
+  marketplace: rail('marketplace'),
+  'marketplace-logins': marketplace('Login profiles'),
+  'marketplace-connectors': marketplace('Connectors'),
+  'marketplace-skills': marketplace('Skills'),
   agent: async (page) => {
-    await rail('extensions')(page)
+    await rail('marketplace')(page)
     await page.locator('.agent-card', { hasText: 'Claude Code' }).click()
   },
   connector: async (page) => {
-    await extensions('Connectors')(page)
+    await marketplace('Connectors')(page)
     await page.locator('.market-page').getByText(/^Sentry/).click()
   },
   'connector-custom': async (page) => {
-    await extensions('Connectors')(page)
+    await marketplace('Connectors')(page)
     await page.getByText('Custom connector', { exact: true }).click()
   },
   skill: async (page) => {
-    await extensions('Skills')(page)
+    await marketplace('Skills')(page)
     await page.locator('.market-page').getByText(/^frontend-design/).click()
   },
   'skill-new': async (page) => {
-    await extensions('Skills')(page)
+    await marketplace('Skills')(page)
     await page.getByText('Your own skill', { exact: true }).click()
   },
   installed: async (page) => {
-    await rail('extensions')(page)
+    await rail('marketplace')(page)
     await page.locator('.market-installed').click()
   },
   credentials: async (page) => {
-    await rail('extensions')(page)
+    await rail('marketplace')(page)
     await button(page, 'Credentials').click()
+  },
+  // The lowest window: four pages of the rail stand under More, one of them shown.
+  'rail-more': async (page) => {
+    await page.setViewportSize({ width: 1000, height: chatWindowMinHeight })
+    const more = page.locator('.nav-rail').getByRole('button', { name: 'More', exact: true })
+    const network = page.getByRole('menuitemradio', { name: 'Network', exact: true })
+    await more.click()
+    await network.click()
+    await settled(page)
+    await more.click()
+    await expect(network).toBeChecked()
   },
   usage: rail('usage'),
   'usage-arrange': async (page) => {

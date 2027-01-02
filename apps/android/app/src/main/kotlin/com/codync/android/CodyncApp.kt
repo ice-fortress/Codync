@@ -33,13 +33,15 @@ import com.codync.android.core.CloudComputer
 import com.codync.android.core.CloudMachine
 import com.codync.android.core.GroupDraft
 import com.codync.android.core.LinkState
-import com.codync.android.core.fill
 import com.codync.android.design.*
 
 private enum class Root { Loading, AwaitingAccount, Welcome, CloudStart, Choose, Pairing, Tabs }
 
-/** A new bot or group chat, on the computer it's made on. */
-private data class NewTarget(val group: Boolean, val computerId: String)
+/** A new bot, on the computer it's made on so far, or a new group chat, whose bots decide that. */
+private sealed interface NewTarget {
+    data class NewBot(val computerId: String) : NewTarget
+    data object NewGroup : NewTarget
+}
 
 /** An editor sheet's draft and the computer its bot lives on. */
 private data class Editing<T>(val computerId: String, val draft: T)
@@ -54,12 +56,12 @@ private data class Editing<T>(val computerId: String, val draft: T)
     var welcomed by rememberSaveable { mutableStateOf(false) }
     // In the pairing flow by choice: a computer turning up in the account doesn't pull it back to the choice.
     var pairingNew by rememberSaveable { mutableStateOf(false) }
-    var showAccount by rememberSaveable { mutableStateOf(false) }
+    // The pages open in the Account sheet, its own first; none while it's closed.
+    var accountPages by rememberSaveable { mutableStateOf(emptyList<AccountPage>()) }
     var showComputers by rememberSaveable { mutableStateOf(false) }
     var showPairing by rememberSaveable { mutableStateOf(false) }
     var showUsage by rememberSaveable { mutableStateOf(false) }
     var showStatus by rememberSaveable { mutableStateOf(false) }
-    var marketplace by rememberSaveable { mutableStateOf<String?>(null) }
     // New cloud computer, opened from the first-run pages, and a provider's key sheet over it.
     var startsCloud by rememberSaveable { mutableStateOf(false) }
     var cloudKeyFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -68,34 +70,40 @@ private data class Editing<T>(val computerId: String, val draft: T)
     var editor by remember { mutableStateOf<Editing<BotDraft>?>(null) }
     var groupEditor by remember { mutableStateOf<Editing<GroupDraft>?>(null) }
     var tab by rememberSaveable { mutableStateOf(AppTab.Bots) }
+    var extensions by rememberSaveable { mutableStateOf(ExtensionsPlace()) }
+    val drawer = rememberDrawer()
     // The last link shown, and the store that counted it: requests count from 0 again in each generation and each process.
     var handledNavigation by rememberSaveable { mutableStateOf(accounts.activityOwnerId to 0) }
     var handledGeneration by rememberSaveable { mutableIntStateOf(app.generation) }
     fun closeAll() {
-        showAccount = false; showComputers = false; showPairing = false; marketplace = null; startsCloud = false; cloudKeyFor = null
+        accountPages = emptyList(); showComputers = false; showUsage = false; showStatus = false; showPairing = false; startsCloud = false; cloudKeyFor = null
         creating = null; access = null; editor = null; groupEditor = null
     }
     // A new account or a fresh start drops whatever was open for the old one.
-    LaunchedEffect(app.generation) { if (handledGeneration != app.generation) { closeAll(); showUsage = false; showStatus = false; pairingNew = false; handledGeneration = app.generation } }
-    // A notification, widget or link: close everything, then pick the tab as the iPhone does (usage over Settings, the rest over Bots)
-    // and maybe show usage, the computers, extensions or a workflow.
+    LaunchedEffect(app.generation) {
+        if (handledGeneration != app.generation) {
+            closeAll(); drawer.close(DrawerEnd.Left); pairingNew = false; extensions = ExtensionsPlace(); handledGeneration = app.generation
+        }
+    }
+    // A chat, notification, widget or link: close every sheet and the drawer, then show what it asks for: usage and the computers as sheets over
+    // the tab in front, which stays as it was, the rest on its own tab.
     LaunchedEffect(app.navigationRequest) {
         val handled = handledNavigation.second.takeIf { handledNavigation.first == accounts.activityOwnerId } ?: 0
         if (handled != app.navigationRequest) {
             closeAll()
-            tab = when (app.navigationPage) {
-                LinkPage.Usage -> AppTab.Settings
-                LinkPage.Workflows -> AppTab.Workflows
-                LinkPage.Threads -> AppTab.Threads
-                else -> AppTab.Bots
+            drawer.close(DrawerEnd.Left)
+            when (app.navigationPage) {
+                LinkPage.Bots -> tab = AppTab.Bots
+                LinkPage.Threads -> tab = AppTab.Threads
+                LinkPage.Workflows -> { tab = AppTab.More; extensions = ExtensionsPlace(ExtensionsPage.Workflows, app.navigationComputer) }
+                LinkPage.Marketplace -> { tab = AppTab.More; extensions = ExtensionsPlace(ExtensionsPage.Marketplace, app.navigationComputer) }
+                LinkPage.Usage -> showUsage = true
+                LinkPage.Computers -> showComputers = true
             }
-            showUsage = app.navigationPage == LinkPage.Usage
-            showStatus = false
-            showComputers = app.navigationPage == LinkPage.Computers
-            if (app.navigationPage == LinkPage.Extensions) marketplace = app.currentComputerId
             handledNavigation = accounts.activityOwnerId to app.navigationRequest
         }
     }
+    LaunchedEffect(tab) { if (tab != AppTab.Bots) accounts.dropCallRequests() }
     val signedIn = app.account.userId != null
     // Signed out, a build with accounts offers signing in or going on without one (iOS `mustSignIn`).
     val required = app.account.configured && !app.withoutAccount
@@ -127,12 +135,12 @@ private data class Editing<T>(val computerId: String, val draft: T)
     // The wait page keeps its machine while it fades away.
     val waitingFor = lastOf(cloudStart)
     val states = app.computers.mapNotNull { computers[it.id] }
+    val openAccount = { accountPages = listOf(AccountPage.Account) }
     val edit = { computerId: String, bot: Bot ->
         if (bot.kind == "group") groupEditor = Editing(computerId, GroupDraft.from(bot)) else editor = Editing(computerId, BotDraft.from(bot))
     }
-    val openMarketplace = { id: String -> showAccount = false; showComputers = false; marketplace = id }
     // The sheets too: a bot's editor sets custom icons, which need sign-in.
-    CompositionLocalProvider(LocalAccounts provides accounts) {
+    CompositionLocalProvider(LocalAccounts provides accounts, LocalCall provides rememberOngoingCall(states, accounts)) {
         Box(Modifier.fillMaxSize().background(Palette.background)) {
             AnimatedContent(root, transitionSpec = {
                 if ((initialState == Root.Welcome || initialState == Root.Choose) && targetState == Root.Pairing)
@@ -155,44 +163,39 @@ private data class Editing<T>(val computerId: String, val draft: T)
                             val reaching = machine.computerId.takeIf { machine.start == CloudMachine.Start.Connecting }
                             LaunchedEffect(reaching) { if (reaching != null) accounts.reachCloudComputer(reaching) }
                             CloudStartView(machine, back = { accounts.passCloud(machine) }, skip = accounts::skipSetup) {
-                                AccountSwitcherButton(app) { showAccount = true }
+                                AccountSwitcherButton(app, openAccount)
                             }
                         }
                     }
                     Root.Choose -> Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                         ChooseComputerView(app, askable, { access = it }, { pairingNew = true }, accounts::skipSetup, startCloud) {
-                            AccountSwitcherButton(app) { showAccount = true }
+                            AccountSwitcherButton(app, openAccount)
                         }
                     }
                     Root.Pairing -> Box(Modifier.fillMaxSize().safeDrawingPadding()) {
                         PairingView(app, accounts, onSkip = accounts::skipSetup, onContinue = { pairingNew = true }, startCloud = startCloud) {
                             when {
                                 askable.isNotEmpty() -> BackButton { pairingNew = false }
-                                signedIn -> AccountSwitcherButton(app) { showAccount = true }
+                                signedIn -> AccountSwitcherButton(app, openAccount)
                                 else -> BackButton { welcomed = false; accounts.backToWelcome() }
                             }
                         }
                     }
-                    Root.Tabs -> MainTabs(app, states, accounts, account = { showAccount = true }, manage = { showComputers = true },
-                        newBot = { creating = NewTarget(group = false, computerId = it) }, newGroup = { creating = NewTarget(group = true, computerId = it) },
-                        edit = edit, extensions = openMarketplace, tab = tab, onTab = { tab = it }, covered = showAccount || showComputers || showPairing || showUsage || showStatus ||
-                            marketplace != null || creating != null || access != null || editor != null || groupEditor != null || app.error != null,
-                        status = { showStatus = true }, usage = { showUsage = true }) { chat ->
+                    Root.Tabs -> MainTabs(app, states, accounts, account = openAccount, manage = { showComputers = true },
+                        newBot = { creating = NewTarget.NewBot(it) }, newGroup = { creating = NewTarget.NewGroup },
+                        edit = edit, extensions = extensions, onExtensions = { extensions = it }, tab = tab, onTab = { tab = it }, drawer = drawer) { chat, tabs ->
                         // A conversation, talking to the computer the bot lives on.
-                        accounts.store(chat.computer.id)?.let { store -> ChatScreen(chat, store) { bot -> edit(chat.computer.id, bot) } }
+                        accounts.store(chat.computer.id)?.let { store -> ChatScreen(chat, store, { bot -> edit(chat.computer.id, bot) }, tabs) }
                     }
                 }
             }
         }
-        CodyncSheet(showAccount && (signedIn || (!required && app.setupComplete)) && !app.loading, { showAccount = false }) {
-            AnalyticsOnAppear(AnalyticsEvent.ScreenViewed(AnalyticsScreen.Account))
-            AccountSwitcherView(app, accounts) { showPairing = true }
+        CodyncSheet(accountPages.takeIf { it.isNotEmpty() && (signedIn || (!required && app.setupComplete)) && !app.loading }, { accountPages = emptyList() }) { pages ->
+            AccountSheet(app, states, accounts, pages, { accountPages = it }, { showStatus = true }, { showUsage = true }, { showPairing = true }, { access = it })
         }
         CodyncSheet(showComputers && !app.loading, { showComputers = false }) {
             AnalyticsOnAppear(AnalyticsEvent.ScreenViewed(AnalyticsScreen.Computers))
-            ComputersView(app, states, accounts, { showPairing = true }, { access = it }, openMarketplace) { id ->
-                accounts.focusWorkflows(id)
-            }
+            ComputersView(app, states, accounts, { showPairing = true }, { access = it })
         }
         CodyncSheet(access, { access = null }) { AccessRequestView(app, accounts, it) }
         CodyncSheet(showPairing && !app.loading, { showPairing = false }) {
@@ -215,19 +218,15 @@ private data class Editing<T>(val computerId: String, val draft: T)
             AnalyticsOnAppear(AnalyticsEvent.ScreenViewed(AnalyticsScreen.Usage))
             UsageSheet(app, states, accounts)
         }
-        // Each computer has its own Extensions; it's opened from that computer's heading or row.
-        CodyncSheet(marketplace?.takeIf { root == Root.Tabs && it in computers }, { marketplace = null }) { id ->
-            AnalyticsOnAppear(AnalyticsEvent.ScreenViewed(AnalyticsScreen.Marketplace))
-            OnComputer(id, computers, accounts) { state, store -> key(id) { MarketplaceView(state, store) } }
-        }
         CodyncSheet(creating?.takeIf { !app.loading }, { creating = null }) { target ->
-            OnComputer(target.computerId, computers, accounts) { state, store ->
-                // Not keyed on the computer: a new bot keeps its name and face when it moves to another.
-                key(app.contextId, app.generation) {
-                    if (target.group) NewGroupView(state, store)
+            val available = availableComputers(app, states)
+            // Not keyed on the computer: a new bot keeps its name and face when it moves to another.
+            key(app.contextId, app.generation) {
+                when (target) {
+                    NewTarget.NewGroup -> NewGroupView(available.mapNotNull { state -> accounts.store(state.computer.id)?.let { state to it } })
                     // A new bot can move to another computer until it's created (iOS `NewBotView`'s Computer row).
-                    else NewBotView(state, store, availableComputers(app, states).map { it.computer.id to computerChoice(it) }) {
-                        creating = NewTarget(group = false, computerId = it)
+                    is NewTarget.NewBot -> OnComputer(target.computerId, computers, accounts) { state, store ->
+                        NewBotView(state, store, available.map { it.computer.id to computerChoice(it) }) { creating = NewTarget.NewBot(it) }
                     }
                 }
             }
@@ -252,7 +251,7 @@ private data class Editing<T>(val computerId: String, val draft: T)
         }
         // The remote screen opens over the app once its sheets have slid away: any computer's request (chat header, Computers, `codync://screen`).
         val screen = states.firstOrNull { it.screenRequest != null }
-        LaunchedEffect(screen?.computer?.id, screen?.screenRequest) { if (screen != null) { closeAll(); showUsage = false } }
+        LaunchedEffect(screen?.computer?.id, screen?.screenRequest) { if (screen != null) closeAll() }
         ScreenLayer(screen, screen?.let { accounts.store(it.computer.id) })
         // One place for every computer's errors the screen showing them doesn't handle itself (pairing, access, the new and edit sheets
         // and Codync Cloud's sheets do; its card, while on screen, its cloud computers' own).
@@ -295,9 +294,7 @@ private fun computerChoice(state: AppState): String =
     val state = states.firstOrNull { it.computer.id == app.currentComputerId }
     val store = accounts.store(state?.computer?.id)
     val picker: @Composable () -> Unit = {
-        if (state != null && states.size > 1) DropdownMenu({
-            states.map { other -> MenuItem(other.computer.name, selected = other.computer.id == state.computer.id, verbatim = true) { accounts.noteActive(other.computer.id) } }
-        }, label = fill(tr("Computer: {name}"), "name" to state.computer.name)) { ComputerBadge(state.hello?.text("device"), 28.dp, state.computer.color) }
+        if (state != null && states.size > 1) ComputerPicker(states, state) { accounts.noteActive(it) }
     }
     if (state == null || store == null) UsageScreen(null, {}, {}, { _, _ -> }, {}, picker)
     else key(state.computer.id) { UsageScreen(state, store::refreshUsage, store::reloadUsage, { id, shown -> store.setUsageShown(id, shown) }, store::setUsageOrder, picker) }

@@ -169,15 +169,10 @@ internal suspend fun AccountStore.activated(): AccountContext = state.first { cu
     (current.account.ready || !current.account.configured || current.account.error != null) &&
     current.contextId == LocalStore.referenceId(current.account.userId ?: "local") }
 
-/** Opens the Workflows tab on one computer, and one workflow when [id] is set. */
-internal fun AccountStore.focusWorkflows(computerId: String, id: String? = null, runId: String? = null, stepId: String? = null) {
-    openBot(null)
-    stores.value.forEach { store ->
-        if (store.id == computerId) {
-            if (id == null) store.openWorkflows() else store.showWorkflow(id, runId, stepId)
-        } else store.closeWorkflows()
-    }
-    mutableState.update { it.copy(error = null, navigationRequest = it.navigationRequest + 1, navigationPage = LinkPage.Workflows) }
+/** Opens one computer's Workflows page on workflow [id], its run or a step run on its own. */
+internal fun AccountStore.focusWorkflows(computerId: String, id: String, runId: String? = null, stepId: String? = null) {
+    store(computerId)?.showWorkflow(id, runId, stepId)
+    navigate(LinkPage.Workflows, computerId)
 }
 
 /** Opens a notification's `codync://bot` [uri] once its account is active: checks it names this account and a paired
@@ -207,21 +202,26 @@ internal fun AccountStore.openNotification(uri: Uri, then: (BotDestination) -> U
     }
 }
 
-/** A thread's alert ([threadId] in its bot's `codync://bot` link): the Threads tab, which opens the thread once its
- *  computer's roster has it (iOS `pendingThread`). */
+/** A thread's alert ([threadId] in the `codync://bot` link of its bot, or of its computer's box of threads without one): the Threads tab on it. */
 fun AccountStore.openThreadLink(uri: Uri, threadId: String) = openNotification(uri) { destination ->
+    showByLink(ThreadReference(destination.computerId, destination.botId, ThreadReference.Name.Thread(threadId)))
     navigate(LinkPage.Threads)
-    mutableState.update { it.copy(threadLink = ThreadLink(destination.computerId, destination.botId, threadId)) }
 }
 
-/** The Threads tab opened the notification's thread. */
-internal fun AccountStore.threadLinkOpened() = mutableState.update { it.copy(threadLink = null) }
-
-/** Closes what's open, then shows [page] over the roster. */
-private fun AccountStore.navigate(page: LinkPage) {
-    openBot(null)
-    mutableState.update { it.copy(error = null, navigationRequest = it.navigationRequest + 1, navigationPage = page) }
+/** Shows what a link asks for. What opens on a tab closes what stands over the Bots tab's chat, on that tab the chat's own sheets too. */
+private fun AccountStore.navigate(page: LinkPage, computer: String? = null) {
+    val own = state.value.chats.take(1)
+    when (page) {
+        LinkPage.Usage, LinkPage.Computers -> {}
+        LinkPage.Bots -> showChats(own.map { it.copy(opening = it.opening + 1) })
+        else -> showChats(own)
+    }
+    show(page, computer)
 }
+
+/** Brings [page] to the front, [computer]'s where it is about one: the open sheets and the drawer close first. */
+internal fun AccountStore.show(page: LinkPage, computer: String? = null) =
+    mutableState.update { it.copy(error = null, navigationRequest = it.navigationRequest + 1, navigationPage = page, navigationComputer = computer) }
 
 /** A notification's or widget's `codync://bot` or `codync://usage` link: its bot's chat, or that computer's usage. */
 fun AccountStore.openLink(uri: Uri) {
@@ -304,7 +304,7 @@ internal suspend fun AccountStore.sendShared(to: BotDestination, text: String, u
         catch (error: Exception) { report(ShareOutcome.Failed, ShareError.Send); throw error }
     report(outcome)
     val recipients = state.value.shareRecipients.recorded(ShareRecipient(to.computerId, to.botId))
-    openBot(to)
+    store.openBot(to.botId)
     mutableState.update { it.copy(shareRecipients = recipients, sharing = null) }
     // Saved even as the closing sheet's scope ends; only a convenience, so a failure is let go: the message went either way.
     withContext(NonCancellable + Dispatchers.IO) { runCatching { local.saveShareRecipients(recipients) } }
@@ -314,7 +314,7 @@ fun AccountStore.finishSharing() = mutableState.update { it.copy(sharing = null)
 
 /**
  * The app icon's "Talk to Codync" (`LiveShortcut`): the lead's chat, with a call once its computer is connected, as Open
- * Live Mode without a bot does (`requestCall`); with no lead (deleted, not synced yet), Bots to pick one.
+ * Live Mode without a bot does (`requestCall`); with no lead (deleted, not synced yet), Bots as it is.
  */
 fun AccountStore.talkToLead() = whenActivated { ready ->
     navigate(LinkPage.Bots)
@@ -324,7 +324,7 @@ fun AccountStore.talkToLead() = whenActivated { ready ->
     store.requestCall(lead.id)
 }
 
-/** `codync://computers` and `codync://plugins`: Computer management, or the last active computer's extensions, over the roster. */
+/** `codync://computers` and `codync://plugins`: Computer management, or the last active computer's Extensions page. */
 fun AccountStore.openPage(page: LinkPage) = whenActivated { ready ->
-    if (page != LinkPage.Extensions || ready.computers.isNotEmpty()) navigate(page)
+    if (page != LinkPage.Marketplace || ready.computers.isNotEmpty()) navigate(page)
 }

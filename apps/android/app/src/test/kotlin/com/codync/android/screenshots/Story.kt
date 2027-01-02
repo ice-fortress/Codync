@@ -92,7 +92,14 @@ internal class StoryComputer(story: JsonObject, override val seed: ByteArray) : 
     fun tell(said: String) {
         val more = Json.parseToJsonElement(said).jsonObject
         hello = JsonObject(hello + more)
-        events = events.map { if (it["type"] == JsonPrimitive("hello")) JsonObject(it + more) else it }
+        events = events.map { if (it.isHello) JsonObject(it + more) else it }
+    }
+
+    /** Leaves it alone in its networks, each under a key of its own: it shares none with another computer. */
+    fun leaveNetworks() {
+        hello = hello.alone(id).jsonObject
+        events = events.map { it.alone(id).jsonObject }
+        answers = answers.map { (question, answer) -> question to answer.alone(id) }
     }
 
     /** One more line the computer sends after the story's own. */
@@ -112,11 +119,14 @@ internal class StoryComputer(story: JsonObject, override val seed: ByteArray) : 
 
     /** Leaves out the messages of [bot], or every bot there is. */
     fun forget(bot: String? = null) {
-        events = events.filterNot { event -> if (bot == null) event["type"] != JsonPrimitive("hello") else event["entry"]?.jsonObject?.text("botId") == bot }
+        events = events.filterNot { event -> if (bot == null) !event.isHello else event["entry"]?.jsonObject?.text("botId") == bot }
     }
 
-    override fun events(since: Long) = events.filter { event -> event["type"] == JsonPrimitive("hello") || event.getValue("rev").jsonPrimitive.long > since }
-        .map { LongWords.of(it).jsonObject }
+    override fun events(since: Long): List<JsonObject> {
+        val sent = events.filter { it.isHello || it.getValue("rev").jsonPrimitive.long > since }
+        // As the host's, its hello counts what follows it here: an app waits for every one of them, also where some were left out ([forget]).
+        return sent.map { if (it.isHello) JsonObject(it + ("catchUp" to JsonPrimitive(sent.size - 1))) else it }.map { LongWords.of(it).jsonObject }
+    }
 
     override fun answer(method: String, body: JsonObject): JsonElement =
         LongWords.of(told(method, Json.parseToJsonElement(LongWords.without(body.toString())).jsonObject))
@@ -140,9 +150,21 @@ internal class StoryComputer(story: JsonObject, override val seed: ByteArray) : 
     }
 }
 
+private val JsonObject.isHello: Boolean get() = this["type"] == JsonPrimitive("hello")
+
 private fun JsonElement.with(id: String, more: JsonObject): JsonElement = when (this) {
     is JsonObject -> JsonObject(mapValues { (_, value) -> value.with(id, more) }).let { if (it["id"] == JsonPrimitive(id)) JsonObject(it + more) else it }
     is JsonArray -> JsonArray(map { it.with(id, more) })
+    else -> this
+}
+
+/** Every network in it as the computer [id] would tell of one that only it is in. */
+private fun JsonElement.alone(id: String): JsonElement = when (this) {
+    is JsonObject -> JsonObject(mapValues { (_, value) -> value.alone(id) }).let { network ->
+        val computers = network["computers"] as? JsonArray ?: return@let network
+        JsonObject(network + mapOf("key" to JsonPrimitive(id), "computers" to JsonArray(computers.filter { it.jsonObject["me"] == JsonPrimitive(true) })))
+    }
+    is JsonArray -> JsonArray(map { it.alone(id) })
     else -> this
 }
 

@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import com.codync.android.core.Computer
+import com.codync.android.core.NewThreadChoice
 import com.codync.android.core.NotificationLevel
 import com.codync.android.core.decodeComputers
 import com.codync.android.core.DeviceIdentity
@@ -149,6 +150,16 @@ class LocalStore(private val context: Context, val contextId: String = "local") 
     fun lastComputer(): String? = File(directory, "last-computer").takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
     fun saveLastComputer(id: String) = write(AtomicFile(File(directory, "last-computer")), id.toByteArray())
 
+    /** The bot whose chat the Bots tab had last, which it opens with (iOS `lastBot`). */
+    internal fun lastBot(): ShownChat? = File(directory, "last-bot").takeIf { it.exists() }?.readText()?.split('/')
+        ?.takeIf { it.size == 2 }?.let { (computer, bot) -> ShownChat(computer, bot) }
+    internal fun saveLastBot(chat: ShownChat) = write(AtomicFile(File(directory, "last-bot")), "${chat.computerId}/${chat.botId}".toByteArray())
+
+    /** What the Threads tab opens with (iOS `lastThread`, `startsThread`). */
+    internal fun threads(): KeptThreads = AtomicFile(File(directory, "threads-tab.json")).takeIf { it.baseFile.exists() }
+        ?.let { json.decodeFromString<KeptThreads>(it.readFully().toString(Charsets.UTF_8)) } ?: KeptThreads()
+    internal fun saveThreads(kept: KeptThreads) = write(AtomicFile(File(directory, "threads-tab.json")), json.encodeToString(kept).toByteArray())
+
     /** The computer whose lead "Talk to Codync" calls; none is Automatic. */
     fun shortcutLead(): String? = File(directory, "shortcut-lead").takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
     fun saveShortcutLead(id: String?) {
@@ -160,6 +171,11 @@ class LocalStore(private val context: Context, val contextId: String = "local") 
         ?.let { json.decodeFromString<List<ShareRecipient>>(it.readFully().toString(Charsets.UTF_8)) }.orEmpty()
     fun saveShareRecipients(recipients: List<ShareRecipient>) =
         write(AtomicFile(File(directory, "share-recipients.json")), json.encodeToString(recipients).toByteArray())
+
+    /** Who the last thread started here was with, where it works and what it runs on (iOS `lastNewThread`). */
+    fun lastNewThread(): NewThreadChoice? = AtomicFile(File(directory, "last-new-thread.json")).takeIf { it.baseFile.exists() }
+        ?.let { json.decodeFromString<NewThreadChoice>(it.readFully().toString(Charsets.UTF_8)) }
+    fun saveLastNewThread(choice: NewThreadChoice) = write(AtomicFile(File(directory, "last-new-thread.json")), json.encodeToString(choice).toByteArray())
 
     fun setupComplete(): Boolean = File(directory, "setup-complete").exists()
     fun hasIdentity(): Boolean = synchronized(identityLock) {

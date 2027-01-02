@@ -43,10 +43,33 @@ public final class BotStore {
     }
 
     public private(set) var computer: Computer
-    public internal(set) var connection: Connection = .connecting
-    /// The first catch-up has arrived: everything up to the host's rev when this app connected.
+    public internal(set) var connection: Connection = .connecting {
+        didSet { if connection != .connecting { unanswered = connection != .online } }
+    }
+    /// It couldn't be reached since it last answered: the attempts that follow aren't waited for.
+    private var unanswered = false
+    /// The first catch-up has arrived: everything the host had when this app connected.
     public internal(set) var caughtUp = false
     var catchUpRev = Int64.max
+    /// Bots were kept from an earlier launch: they show before the computer says which it has now.
+    var keepsBots = false
+    /// What it has to say is waited for; not of a computer that can't be reached, turned this phone away or needs an update.
+    var answers: Bool { mismatch == nil && (connection == .online || connection == .connecting && !unanswered) }
+    /// Its bots are on their way for the first time.
+    public var awaitsBots: Bool { !caughtUp && !keepsBots && answers }
+    /// When the Bots list last said *No bots yet* of it (ms); nil again once that is counted as said too early.
+    @ObservationIgnored private(set) var listedEmptyAt: Int64?
+
+    /// The Bots list says *No bots yet* of it. One that doesn't answer isn't noted: nobody can know there.
+    public func listedEmpty() { if answers { listedEmptyAt = Int64(Date.now.timeIntervalSince1970 * 1000) } }
+
+    /// A bot came: was it there when the list said that there is none? A minute is for the computer's clock.
+    func checkListedEmpty() {
+        guard let said = listedEmptyAt, roster.contains(where: { $0.createdAt < said - 60_000 }) else { return }
+        listedEmptyAt = nil
+        Analytics.shared.capture(.botListEmptyEarly)
+    }
+
     /// This events stream has delivered its whole catch-up; false again as soon as the stream stops or is replaced.
     var streamCaughtUp = false
     /// Online and caught up on this stream: the roster matches the host, so the icon badge stops using
@@ -126,6 +149,9 @@ public final class BotStore {
     public internal(set) var screen: ScreenState?
     /// The computer's network of the user's computers (`nil`: the host predates it).
     public internal(set) var network: NetworkView?
+    /// Its networks as it listed itself when it was last heard, for what its bots are called there while it is away
+    /// (`GroupHomes`); nil where it never said.
+    @ObservationIgnored var keptNetworks: [NetworkView.Network]?
     /// The apps given MCP access here, as last read (`nil`: not read yet).
     public internal(set) var mcpApps: [McpApp]?
     /// The latest read of `mcpApps` started: an older one's reply is dropped.
@@ -177,7 +203,6 @@ public final class BotStore {
     /// Each time the channel becomes ready.
     public var onConnected: (@MainActor (BotStore) -> Void)?
     public var onBotUpdated: (@MainActor (Bot) -> Void)?
-    public var onUsageChanged: (@MainActor (ComputerID, Usage) -> Void)?
     /// A message to the bot from this phone moved along (the Live Activity follows it).
     public var onSent: (@MainActor (Bot, SendProgress) -> Void)?
     /// A prompt reached the computer or its mailbox.
@@ -188,6 +213,8 @@ public final class BotStore {
     @ObservationIgnored var deletedHere: Set<String> = []
     /// A bot went away (deleted here or elsewhere): a chat open on it closes.
     var onBotDeleted: (@MainActor (_ botId: String, _ elsewhere: Bool) -> Void)?
+    /// A thread was dropped here: a page open on it closes.
+    var onThreadDropped: (@MainActor (_ botId: String, _ taskId: String) -> Void)?
     /// The computer's addresses or keys changed (merged from its `hello`); persist it.
     var onComputerChanged: (@MainActor (Computer) -> Void)?
 

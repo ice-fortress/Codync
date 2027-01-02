@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.codync.android.core.Graph
 import com.codync.android.core.field
@@ -38,14 +37,18 @@ import com.codync.android.core.stepSummary
 import com.codync.android.core.stepSymbol
 import com.codync.android.core.stepTitle
 import com.codync.android.design.*
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
-@Composable internal fun WorkflowDetailView(state: AppState, store: AppStore, id: String, back: () -> Unit, showRuns: () -> Unit) {
+@Composable internal fun WorkflowDetailView(state: AppState, store: AppStore, id: String, bottomInset: Dp, back: () -> Unit, showRuns: () -> Unit) {
     AnalyticsOnAppear(AnalyticsEvent.ScreenViewed(AnalyticsScreen.Workflow))
     var detail by remember(id) { mutableStateOf<WorkflowDetail?>(null) }
     var error by remember(id) { mutableStateOf<String?>(null) }
     var recent by remember(id) { mutableStateOf<List<WorkflowRunSummary>>(emptyList()) }
     var moreRuns by remember(id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var starting by remember(id) { mutableStateOf(false) }
     val context = LocalContext.current
     var lines by rememberSaveable { mutableStateOf(StepDisplay.lines(context)) }
     var pickingDisplay by rememberSaveable { mutableStateOf(false) }
@@ -71,15 +74,26 @@ import kotlinx.coroutines.CancellationException
     }) {
         if (shown == null) {
             BoxFill(error)
-        } else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(Space.s20), verticalArrangement = Arrangement.spacedBy(Space.s24)) {
+        } else WorkflowBody(bottomInset, Space.s24) {
             state.workflowMessage?.let { Text(tr(it), style = Type.callout, color = Palette.danger) }
             error?.let { Text(tr(it), style = Type.callout, color = Palette.danger) }
             shown.location?.let { Text(it.project ?: tr("This computer"), style = Type.caption, color = Palette.secondary) }
-            val count = stepCount(shown.graph)
+            PrimaryButton("Run now", enabled = !starting && shown.running == null) {
+                if (!starting) scope.launch {
+                    starting = true
+                    try {
+                        val started = store.startWorkflowRun(id)
+                        store.showWorkflow(id, started.id)
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) { error = failure.message }
+                    finally { starting = false }
+                }
+            }
+            val count = stepCount(shown.displayGraph)
             if (count > 0) Text(tr("{count} steps").replace("{count}", count.toString()), style = Type.footnote, color = Palette.secondary)
             val names = state::workflowBotName
-            StepSection(shown.graph, names, lines)
-            TriggerSection(shown.graph, names)
+            StepSection(shown.displayGraph, names, lines)
+            TriggerSection(shown.displayGraph, names)
             RunHistory(recent, moreRuns, { store.showWorkflow(id, it) }, showRuns)
             Text(tr("Version {revision} · Saved {time}").replace("{revision}", shown.revision.toString()).replace("{time}", appFormat().dateTime(shown.updatedAt)),
                 style = Type.caption, color = Palette.tertiary)

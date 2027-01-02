@@ -275,10 +275,17 @@ impl Installed {
     }
 }
 
-/// A connector or skill installed on the computer is on for every bot; each bot can turn it off.
+/// A connector or skill installed on the computer is on for every bot; each bot can turn it off. A connector added by
+/// hand answers the bots that wait for it; one from the registry does when the app that installs it has checked it.
 pub fn enable_new(hub: &Arc<crate::hub::Hub>, kind: Installed, before: &[String]) -> Result<()> {
     let new: Vec<String> = kind.ids(&hub.store)?.into_iter().filter(|id| !before.contains(id)).collect();
-    turn_on(hub, kind, &new, None)
+    turn_on(hub, kind, &new, None)?;
+    if matches!(kind, Installed::Connectors) {
+        for c in connectors(&hub.store)?.iter().filter(|c| new.contains(&c.id) && c.registry_name.is_none()) {
+            requests::connected(hub, &c.id, requests::Check::Due);
+        }
+    }
+    Ok(())
 }
 
 /// Turns `ids` on for `bot`, or for every bot. One call at a time reads and writes the bots' lists, so two
@@ -373,7 +380,7 @@ fn add_connector(store: &crate::store::Store, mut c: Connector) -> Result<Value>
             health::clear(store, &existing.id);
             return Ok(existing.public());
         }
-        c.id = unique_id(&c.name, &all.iter().map(|c| c.id.clone()).collect::<Vec<_>>());
+        c.id = new_id(&c.name, all);
         let public = c.public();
         all.push(c);
         Ok(public)
@@ -389,6 +396,14 @@ fn ensure_name_available(name: &str, all: &[Connector], except_id: Option<&str>)
         );
     }
     Ok(())
+}
+
+/// The id of a new connector called `name`, which none of `all` has. Never one that starts with [`composio::PREFIX`]:
+/// those are the connected apps', also of one connected later.
+fn new_id(name: &str, all: &[Connector]) -> String {
+    let taken: Vec<String> = all.iter().map(|c| c.id.clone()).collect();
+    let id = unique_id(name, &taken);
+    if id.starts_with(composio::PREFIX) { unique_id(&format!("mcp {name}"), &taken) } else { id }
 }
 
 pub(crate) fn unique_id(base: &str, taken: &[String]) -> String {
@@ -492,6 +507,25 @@ mod tests {
             assert_eq!(new_bot().await, [id], "{slot}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The apps connected with a Composio key are listed as `composio-<app>`. "Composio Gmail" got Gmail's id, and then
+    /// Gmail's page and Remove were the connector's.
+    #[tokio::test]
+    async fn a_connector_never_gets_the_id_of_a_connected_app() {
+        let store = crate::store::Store::open(std::path::Path::new(":memory:")).expect("memory store");
+        let slack = json!({"name": "Composio Slack", "command": "server"});
+        add_custom_connector(&store, &slack).await.expect("added before Slack was connected");
+        let app = |toolkit: &str| json!({"id": toolkit, "toolkit": toolkit, "name": toolkit, "status": "active"});
+        let saved = json!({"key": "k", "userId": "u", "connections": [app("gmail"), app("slack")]});
+        vault::write(&store, composio::SLOT, &saved.to_string()).expect("connected");
+        let gmail = json!({"mcpServers": {"Composio Gmail": {"command": "server"}}});
+        import_connectors(&store, &gmail.to_string()).await.expect("added with Gmail connected");
+        let apps = ["composio-gmail", "composio-slack"];
+        assert_eq!(connector_ids(&store).expect("ids"), ["mcp-composio-slack", "mcp-composio-gmail", apps[0], apps[1]]);
+        for id in apps {
+            assert_eq!(details::details(&store, id, 0).await.expect("its page")["source"], "composio");
+        }
     }
 
     #[tokio::test]

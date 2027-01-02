@@ -98,6 +98,9 @@ pub enum Reported {
         #[serde(skip_serializing_if = "Option::is_none")]
         cause: Option<SignInCause>,
     },
+    DesktopAuthIssue {
+        reason: DesktopAuthIssue,
+    },
     SignedIn {
         #[serde(skip_serializing_if = "Option::is_none")]
         provider: Option<Provider>,
@@ -447,6 +450,16 @@ pub enum Reported {
     PlanTabOpened {
         outcome: PlanTabOutcome,
     },
+    /// In a low desktop window More took the place of four of the rail's pages (once per app session and outcome). `fits`:
+    /// the rest has room with it. Without, the rail is cut off, as the account's avatar was before 2.67.1 while an update
+    /// or the account notice showed.
+    RailMoreShown {
+        fits: bool,
+    },
+    /// A page was opened from the rail's More: which.
+    RailMoreUsed {
+        page: MorePage,
+    },
     /// Group by computer or Group by status switched on a desktop list.
     ListLayoutChanged {
         list: ListName,
@@ -476,6 +489,18 @@ pub enum Reported {
     /// `grouped: false` is the merged-list bug fixed in 2.56.2 (Group by computer off kept computers apart): it stays at 0.
     BotDragRefused {
         grouped: bool,
+    },
+    /// What came of choosing a new group chat's computer, where there were several.
+    GroupPlaced {
+        outcome: Placement,
+        /// The user picked the computer, not the form (`made`, `failed`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        chosen: Option<bool>,
+        /// What stood in the way (`blocked`), once per reason and form.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<GroupBarrier>,
+        /// How many computers there were to choose from.
+        computers: u32,
     },
     /// A computer refused the desktop's encrypted channel (its Codync Cloud computer) for a version.
     ChannelVersionRefused {
@@ -699,9 +724,13 @@ pub enum ComputerHeadingTarget {
 pub enum AppUpdateStage {
     Check,
     Download,
-    Install,
+    /// macOS's installer refused the download.
+    Unpack,
     /// Stopping the host before the installer runs.
     Prepare,
+    Install,
+    /// The app closed for the release and opened again without it.
+    Swap,
     #[serde(other)]
     Other,
 }
@@ -718,6 +747,12 @@ pub enum AppUpdateError {
     Signature,
     /// The release feed or its files (electron-updater's `ERR_UPDATER_*`).
     Feed,
+    /// macOS's installer found the old app still running.
+    AppRunning,
+    /// macOS's installer never got to it.
+    NotRun,
+    /// macOS's installer began and never ended: a shutdown or a logout killed it.
+    Interrupted,
     #[serde(other)]
     Other,
 }
@@ -822,12 +857,27 @@ pub enum SecretKind {
     Other,
 }
 
+/// The desktop app couldn't restore a session or wasn't the default for its browser callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopAuthIssue {
+    CallbackNotDefault,
+    RestoreRejected,
+    RestoreInactive,
+    RestoreNetwork,
+    RestoreService,
+    RestoreOther,
+    #[serde(other)]
+    Other,
+}
+
 /// Why a secret wasn't kept: no OS encryption on this computer, or its saved copy couldn't be unsealed (deleted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotKept {
     NoEncryption,
     Unreadable,
+    ReadFailed,
     #[serde(other)]
     Other,
 }
@@ -1048,6 +1098,19 @@ pub enum SpellingDictionaryOutcome {
     Other,
 }
 
+/// A page the desktop's rail keeps under More in a low window (`Reported::RailMoreUsed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MorePage {
+    Workflows,
+    Browser,
+    Network,
+    /// Extensions.
+    Marketplace,
+    #[serde(other)]
+    Other,
+}
+
 /// A row of a text field's right-click menu (`Reported::TextMenuUsed`): a spelling suggestion, Add to dictionary, or an
 /// editing command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1180,6 +1243,31 @@ pub enum TextPart {
     /// A title between the buttons of a bar.
     Title,
     Button,
+    ErrorCard,
+    #[serde(other)]
+    Other,
+}
+
+/// What came of a new group chat's computer (`group_placed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    Made,
+    Failed,
+    Blocked,
+    #[serde(other)]
+    Other,
+}
+
+/// What keeps bots from sharing a new group, or it from being made (`group_placed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBarrier {
+    Update,
+    Apart,
+    Account,
+    Kept,
+    Offline,
     #[serde(other)]
     Other,
 }
@@ -1744,6 +1832,28 @@ mod tests {
     }
 
     #[test]
+    fn desktop_auth_reports_only_known_reasons_and_drops_private_fields() {
+        for reason in [
+            "callback_not_default",
+            "restore_rejected",
+            "restore_inactive",
+            "restore_network",
+            "restore_service",
+            "restore_other",
+            "untrusted text",
+        ] {
+            let body = json!({"event": "desktop_auth_issue", "reason": reason, "url": "private", "token": "private"});
+            let (event, properties) = read_json(&body).unwrap();
+            assert_eq!(event.name(), "desktop_auth_issue");
+            let expected = if reason == "untrusted text" { "other" } else { reason };
+            assert_eq!(properties, json!({"app": "desktop", "reason": expected}));
+        }
+        let file = json!({"event": "secret_not_kept", "kind": "session", "reason": "read_failed"});
+        let (_, properties) = read_json(&file).unwrap();
+        assert_eq!(properties, json!({"app": "desktop", "kind": "session", "reason": "read_failed"}));
+    }
+
+    #[test]
     fn every_reported_event_keeps_its_properties() {
         let cases = [
             (json!({"event": "app_opened", "app": "desktop", "at_login": true}), Event::AppOpened),
@@ -1928,7 +2038,7 @@ mod tests {
             ),
             (json!({"event": "ssh_kex_gap", "app": "desktop", "reason": "unanswered"}), Event::SshKexGap),
             (
-                json!({"event": "app_update_failed", "app": "desktop", "stage": "download", "error": "read_only", "manual": false}),
+                json!({"event": "app_update_failed", "app": "desktop", "stage": "unpack", "error": "read_only", "manual": false}),
                 Event::AppUpdateFailed,
             ),
             (
@@ -2001,6 +2111,8 @@ mod tests {
                 json!({"event": "threads_heading_mark", "app": "desktop", "source": "bot", "bot_status": false}),
                 Event::ThreadsHeadingMark,
             ),
+            (json!({"event": "rail_more_shown", "app": "desktop", "fits": true}), Event::RailMoreShown),
+            (json!({"event": "rail_more_used", "app": "desktop", "page": "marketplace"}), Event::RailMoreUsed),
             (json!({"event": "markdown_marker_shown", "app": "desktop"}), Event::MarkdownMarkerShown),
             (
                 json!({"event": "approval_outcome_overflow", "app": "desktop", "row": "grouped"}),
@@ -2008,6 +2120,14 @@ mod tests {
             ),
             (json!({"event": "text_overflow", "app": "desktop", "part": "title"}), Event::TextOverflow),
             (json!({"event": "bot_drag_refused", "app": "desktop", "grouped": false}), Event::BotDragRefused),
+            (
+                json!({"event": "group_placed", "app": "desktop", "outcome": "made", "chosen": true, "computers": 2}),
+                Event::GroupPlaced,
+            ),
+            (
+                json!({"event": "group_placed", "app": "desktop", "outcome": "blocked", "why": "account", "computers": 3}),
+                Event::GroupPlaced,
+            ),
             (
                 json!({"event": "channel_version_refused", "app": "desktop", "needs": "host"}),
                 Event::ChannelVersionRefused,
@@ -2098,6 +2218,30 @@ mod tests {
             let name = expected.as_object_mut().unwrap().remove("event").unwrap();
             assert_eq!(name, event.name(), "the catalog name");
             assert_eq!(read_json(&body), Some((event, expected)), "{body}");
+        }
+    }
+
+    /// All that `apps/desktop/src/shared/update-failure.ts` sends: one the host doesn't know is counted as `other`.
+    #[test]
+    fn a_failed_app_update_keeps_every_stage_and_reason() {
+        for stage in ["check", "download", "unpack", "prepare", "install", "swap"] {
+            for error in [
+                "network",
+                "read_only",
+                "permission",
+                "disk_full",
+                "signature",
+                "feed",
+                "app_running",
+                "not_run",
+                "interrupted",
+                "other",
+            ] {
+                let body = json!({"event": "app_update_failed", "stage": stage, "error": error, "manual": true});
+                let (event, properties) = read_json(&body).unwrap();
+                assert_eq!(event.name(), "app_update_failed");
+                assert_eq!(properties, json!({"app": "desktop", "stage": stage, "error": error, "manual": true}));
+            }
         }
     }
 

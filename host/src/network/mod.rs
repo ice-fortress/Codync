@@ -19,8 +19,8 @@ pub mod sessions;
 use crate::LockExt;
 use crate::hub::Hub;
 use anyhow::{Context, Result, anyhow, bail};
-use codync_network::{Address, Agent, AgentKind, CloudMember, Connector, Node, Peer, Reach};
-use serde_json::json;
+use codync_network::{Address, Agent, AgentKind, CloudMember, Connector, Node, Peer, Reach, SILENCE, Woke};
+use serde_json::{Map, json};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ pub use handles::{MAX_LEN, MAX_NUMBERED, handle, numbered};
 const KV_HANDLES: &str = "network_handles";
 /// How long what the other computers offer is good for before a listing asks them again.
 const FRESH_FOR: Duration = Duration::from_mins(1);
-/// How long a listing waits for computers it has never heard from.
+/// How long the others have to answer a listing that never heard from them, or a group that gets a bot unknown here.
 const FIRST_LOOK: Duration = Duration::from_secs(5);
 
 /// Why what the other computers offer is to be asked again.
@@ -135,10 +135,7 @@ impl Network {
     pub async fn directory(&self) -> Vec<Peer> {
         let slots = self.slots();
         match self.due() {
-            Some(Due::First) => {
-                let asks = slots.iter().map(|s| s.node.peers());
-                let _ = tokio::time::timeout(FIRST_LOOK, futures::future::join_all(asks)).await;
-            }
+            Some(Due::First) => self.ask_others().await,
             Some(Due::Again) => {
                 for slot in &slots {
                     let node = slot.node.clone();
@@ -160,6 +157,14 @@ impl Network {
                 })
             })
             .collect()
+    }
+
+    /// Asks the other computers in every network what they offer now, and waits (briefly) for their answers.
+    pub async fn ask_others(&self) {
+        let slots = self.slots();
+        let asks = slots.iter().map(|s| s.node.peers());
+        // No error to handle: each answer is kept as it comes, and a computer that takes longer stays as last heard.
+        let _ = tokio::time::timeout(FIRST_LOOK, futures::future::join_all(asks)).await;
     }
 
     /// Whether what the other computers offer is due to be asked again; counted as asked from now.
@@ -431,6 +436,7 @@ fn take_in(
         crate::chat::team::remote::left(hub, &slot)
     };
     tokio::spawn(watch(hub.clone(), slot.id.clone(), slot.node.changes()));
+    tokio::spawn(count_dropped(hub.clone(), slot.node.woke()));
     publish(hub);
     tokio::spawn(crate::chat::team::remote::listen(hub.clone(), slot.id.clone(), left, inbox));
     calls::serve(hub, &slot);
@@ -452,6 +458,19 @@ async fn watch(hub: Arc<Hub>, network: String, mut changes: tokio::sync::watch::
             cloud::keep(&hub, &slot);
         }
         emit(&hub);
+    }
+}
+
+/// Counts the times this computer dropped its connections to the others though they may still have worked
+/// (`network_connections_dropped`): as it woke from a sleep shorter than their [`SILENCE`]. Ends when the node goes.
+async fn count_dropped(hub: Arc<Hub>, mut wakes: tokio::sync::watch::Receiver<Option<Woke>>) {
+    while wakes.changed().await.is_ok() {
+        let Some(Woke { slept, connections: 1.., calls }) = *wakes.borrow_and_update() else { continue };
+        if slept < SILENCE {
+            let properties =
+                Map::from_iter([("seconds".into(), slept.as_secs().into()), ("calls".into(), calls.into())]);
+            crate::analytics::capture(&hub, crate::analytics::Event::NetworkConnectionsDropped, properties);
+        }
     }
 }
 
@@ -539,6 +558,24 @@ mod tests {
         assert_eq!(split_computer(&qualified("desk", "home")), ("desk", Some("home")));
     }
 
+    #[tokio::test]
+    async fn connections_dropped_after_a_sleep_they_could_outlive_are_counted() {
+        let hub = crate::chat::calls::context::tests::hub();
+        let (wakes, woke) = tokio::sync::watch::channel(None);
+        let counting = tokio::spawn(count_dropped(hub.clone(), woke));
+        let nap = Duration::from_secs(6);
+        for (slept, connections) in [(SILENCE, 2), (nap, 0), (nap, 2)] {
+            wakes.send(Some(Woke { slept, connections, calls: 1 })).unwrap();
+            tokio::task::yield_now().await;
+        }
+        drop(wakes);
+        counting.await.unwrap();
+        let sent = crate::analytics::tests::drained(&hub);
+        let counted: Vec<_> = sent.iter().filter(|e| e["event"] == "network_connections_dropped").collect();
+        assert_eq!(counted.len(), 1, "{sent:?}");
+        assert_eq!((&counted[0]["properties"]["seconds"], &counted[0]["properties"]["calls"]), (&json!(6), &json!(1)));
+    }
+
     /// A hub in the network `home`, with nothing offered there yet; its node, and the folder that keeps it.
     async fn hub_at_home() -> (Arc<Hub>, Arc<Node>, std::path::PathBuf) {
         let hub = crate::chat::calls::context::tests::hub();
@@ -559,7 +596,7 @@ mod tests {
         let (hub, node, folder) = hub_at_home().await;
         let named = |names: [&str; 2]| {
             for (id, name) in ["a", "b"].into_iter().zip(names) {
-                hub.store.save_bot(&crate::chat::calls::context::tests::bot(id, name, "/tmp")).unwrap();
+                hub.store.save_bot(&crate::chat::calls::context::tests::bot(id, name, "/nowhere")).unwrap();
             }
             publish(&hub);
             let mut offered: Vec<String> =
@@ -588,7 +625,7 @@ mod tests {
         use codync_network::{Access, Rule};
         let (hub, node, folder) = hub_at_home().await;
         let [al, bo] = [("a", "Al"), ("b", "Bo")].map(|(id, name)| {
-            let cfg = crate::chat::calls::context::tests::bot(id, name, "/tmp");
+            let cfg = crate::chat::calls::context::tests::bot(id, name, "/nowhere");
             hub.store.save_bot(&cfg).unwrap();
             cfg
         });

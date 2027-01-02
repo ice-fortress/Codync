@@ -4,17 +4,9 @@ description: Read before you change how a bot works on another of the user's com
 
 # Remote computers
 
-**Being built** (2026-12-19), phase by phase, from part A of the [plan](../plans/remote-computers-and-groups.md). A bot
-stays on its home computer (its agent, sign-ins, memory, skills) and works in a folder, a shell and on the screen of
-another of the user's computers in the same codync-network, through Codync tools that run there. What is built so far
-is below; the rest, and every decision, is in the plan.
-
-| Phase | State |
-|---|---|
-| 0 spikes | **Done**: calls (below), and which agents load Codync's MCP servers ([plan](../plans/remote-computers-and-groups.md#a1-what-the-bot-gets)); the sandbox around one command with A2 |
-| A1 calls and grants | **Built** |
-| A2 the `remote` tools, the bot's Other computers, every client | **Built in the host** (below); the clients follow in their own change |
-| A3 the remote's screen | **Built in the host** ([below](#another-computers-screen)); the clients follow with A2's |
+A bot stays on its home computer (its agent, sign-ins, memory, skills) and works in a folder, a shell and on the screen of
+another of the user's computers in the same codync-network, through Codync tools that run there. Why it works this way, and
+what was turned down: [the plan](../archive/remote-computers-and-groups.md).
 
 Sources of truth: [codync-network design](../design/codync-network.md#letters-quiet-by-design) (calls beside letters),
 [connections](../architecture/connections.md) (the network is the only host-to-host link),
@@ -56,7 +48,7 @@ adds its ops there and answers them in its own module. `network::calls::ask` mak
 | `instructions` | `remote_work::instructions` | a granted folder's `AGENTS.md` / `CLAUDE.md` up to the granted folder, and its skills |
 | `granted` | `remote_work::computers` | the calling computer changed what it lets one of this computer's bots (or `*`) do: this computer asks it again |
 | `screen_tools`, `screen`, `screen_release` | `remote_work::screen` | this computer's screen tools, one of them run, and the caller's turn ended ([below](#another-computers-screen)) |
-| `group_*` | `chat::group::across` | [a group's calls](../plans/remote-computers-and-groups/groups.md), no grant needed |
+| `group_*` | `chat::group::across` | [a group's calls](../features/groups-across-computers.md), no grant needed |
 
 Every other op checks the caller's grant first (`serve.rs`: `grants`, `revoke`, `request`, `granted`, `screen_release` need
 none; `jobs` any; the file ops, `worktree` and `instructions` files; `bash` and `job` shell; `screen_tools` and
@@ -140,7 +132,8 @@ own tools stay on; a plan thread, and a bot under an access ceiling, get the rea
   `background`, the command goes on as a **job** the bot reads and stops with `remote_job`; a job nobody read for a day
   stops, and every job of a bot stops when its grant loses shell or any folder the job's sandbox was started with,
   and every job it started with the sandbox off stops when the sandbox is turned back on.
-  Cancelling the tool stops the command; a lost connection leaves it running as a job.
+  Cancelling the tool stops the command; a connection lost meanwhile (either computer slept, or was
+  [silent for 30 s](../design/codync-network.md#how-two-computers-reach-each-other)) leaves it running as a job.
 - **Copy** (`remote_copy`): a file or folder between this computer and another, or two others, in 160 KiB pieces (at
   most 2 GiB and 20 000 files a copy, 30 minutes). A
   folder's git-ignored entries, links and `.git` are left out, the first 20 named in the answer (each copies by its
@@ -190,9 +183,8 @@ of its bots gets more elsewhere.
 `add_task`'s `folder` and `startThread`'s `setup.remote {computer, path}` may name a folder on another computer
 (`vps:/srv/app`) the bot may use there. The thread still runs here, in the bot's folder; its first prompt says where
 its work is (`<codync_note kind="remote_folder">`). Without `place: worktree` it works in the folder itself (the
-bot's worktree mode doesn't reach another computer); the desktop's New worktree and a bot's `add_task` ask for one,
-while the phones have no place picker for any folder yet, so a thread they start there works in the folder itself.
-With `place: worktree`, **that computer** makes the worktree (the
+bot's worktree mode doesn't reach another computer); a bot's `add_task` asks for one, and so does **New worktree** as the
+user starts a thread on the desktop, iPhone or Android. With `place: worktree`, **that computer** makes the worktree (the
 `worktree` op, the same code as a local thread's, under its own worktrees folder), the bot's grant covers it while it
 covers the folder it was made from, and when the task ends it is looked over there: gone when untouched, kept with its
 branch otherwise. An away computer is asked again every 30 minutes for up to a month (kv `remote_unsettled`), so
@@ -237,6 +229,9 @@ bot's own computer). It works only while that computer reports `computerUse` (it
 - **A client that doesn't know the sandbox switch turns it back on**: `setRemoteGrants` and a request without `sandbox`
   read as on (the safe side), so an older app or home host that changes another toggle there also stops the jobs
   started without the sandbox. Only computers that answer `sandboxSupport` get the switch.
+- **A worktree there doesn't wait for a side session**: it is looked over as its task ends, also while a side
+  session of the thread still answers from here, so an unchanged one may go before that answer is done. One on this
+  computer [waits](work.md#worktrees).
 - **An answer over 1 MiB fails**, so does a copy from there whose file list is longer.
 - **A folder holding a file the bot's sandbox hides** (another agent's sign-in) fails the copy there: only
   `files::get` asks the sandbox, not `files::list`.

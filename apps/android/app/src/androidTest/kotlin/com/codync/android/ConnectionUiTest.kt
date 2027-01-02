@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.unit.dp
 import com.codync.android.core.*
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -18,20 +17,24 @@ class ConnectionUiTest {
 
     @Test fun theComputerRowNamesTheActualConnectionState() = compose.withPreviewAccounts(computer) { accounts ->
         val state = mutableStateOf(fixture(LinkState.Failed("Your access was revoked.", 403)))
-        compose.setContent { Hosted { ComputersView(app, listOf(state.value), accounts, {}, {}, {}, {}) } }
+        compose.setContent { Hosted { ComputersView(app, listOf(state.value), accounts, {}, {}) } }
         compose.onNodeWithText("Your access was revoked.").assertIsDisplayed()
-        compose.onNodeWithText("Extensions").assertDoesNotExist()
+        compose.onNodeWithText("Voice chat").assertDoesNotExist()
         compose.runOnUiThread { state.value = fixture(LinkState.ComputerOffline(null)) }
         compose.onNodeWithText("Offline").assertIsDisplayed()
         compose.runOnUiThread { state.value = fixture(LinkState.Ready(HostRoute.Direct)).copy(bots = listOf(Bot("bot", "Saved bot"))) }
         compose.onNodeWithText("1 bot · Wi-Fi/Tailscale").assertIsDisplayed()
-        compose.onNodeWithText("Extensions").assertIsDisplayed()
+        compose.onNodeWithText("Voice chat").assertIsDisplayed()
     }
 
     @Test fun cachedBotsStayListedWhileOfflineAndAnEmptyRosterOffersTheFirstBot() = compose.withPreviewAccounts(computer) { accounts ->
         val state = mutableStateOf(fixture(LinkState.ComputerOffline(null)).copy(bots = listOf(Bot("bot", "Saved bot"))))
         var created = false
-        compose.setContent { Hosted { BotListView(app, listOf(state.value), accounts, {}, {}, { created = true }, {}, { _, _ -> }, {}, 0.dp, "", {}, mutableMapOf(), true, {}, emptyList(), {}) } }
+        compose.setContent {
+            Hosted {
+                BotListView(app, listOf(state.value), accounts, rememberDrawer(), null, {}, {}, NewChats({ created = true }, null), { _, _ -> }, "", {}, mutableMapOf(), true, {}, emptyList(), {})
+            }
+        }
         compose.onNodeWithText("Saved bot").assertIsDisplayed()
         compose.onNodeWithText("1 offline").assertIsDisplayed()
         compose.onNodeWithText("No bots yet").assertDoesNotExist()

@@ -36,8 +36,8 @@ pub enum Event {
     HostFellBehind,
     /// An older host's database was brought up to date at start (`from`, `seconds`, `megabytes`).
     DatabaseUpgraded,
-    /// A program on this computer sent the API a token this host doesn't hold, such as another user's terminal UI
-    /// on the same port; once per host run.
+    /// A program on this computer called the API with a token this host doesn't hold, or with this host's while
+    /// another user runs it, such as a terminal UI on another user's port (`reason`); each once per host run.
     LocalTokenRejected,
     /// The login shell's PATH couldn't be read (`stage`: `startup` or `refresh`), so agents miss the tools a fresh
     /// terminal finds; the host's start PATH no longer shadows them once read (`backends::hydrate_path`).
@@ -53,6 +53,12 @@ pub enum Event {
     HandoffRestoreFailed,
     /// A live bot (not a thread) had no actor when a change reached it, so it got one then (`Hub::reconfigure`).
     BotActorMissing,
+    /// A bot's actor broke and another took its place (`turn`: what became of the turn it broke in,
+    /// `analytics::BrokenTurn`).
+    BotActorDied,
+    /// A bot waited over 5 s for one step around its agent's work, taking no message meanwhile (`by`, `seconds`)
+    /// (`agent::bot::held_up`).
+    BotHeldUp,
     /// A client's bot form save put a bot's agent back on the one it left less than ten seconds before (`agent`: the
     /// one it is on again): the client saved an old copy of the bot over the change (`hub::agent_flip`).
     BotAgentReverted,
@@ -62,6 +68,7 @@ pub enum Event {
     ComputerAccessResumed,
     SignInStarted,
     SignInFailed,
+    DesktopAuthIssue,
     SignedIn,
     SignedOut,
     /// The desktop app couldn't keep a secret at rest sealed (`reported::Reported`), so it signs in again after a restart.
@@ -208,6 +215,9 @@ pub enum Event {
     TurnStopped,
     /// A stopped turn's agent didn't wind down within `CANCEL_GRACE`, so the host stopped its process (`agent::bot`).
     StopForced,
+    /// Before it heard a turn's prompt, the agent asked the user something or didn't answer (`agent::bot::opening`):
+    /// such a turn couldn't be answered or stopped until 2.67.1.
+    SessionStartStalled,
     TurnFinished,
     /// A reply said something and then passed too ("Done. (pass)"), so the token was cut from it (`agent::bot::turn`);
     /// it was shown until 2.65.0.
@@ -217,6 +227,8 @@ pub enum Event {
     /// A turn failed where the chain couldn't move on for Codync's own lack (`cause`): nothing of the turn to send
     /// again, or a turn of the agent's own that didn't say why it failed.
     FallbackMissed,
+    /// Clearing the bot’s parked conversations failed during a reset.
+    ParkedSessionResetFailed,
     /// The line of a move to the bot's next agent couldn't say why it left the one before (`tell_switch`).
     FallbackReasonMissing,
     /// A thread found at host start on fallbacks its bot no longer has (`chat::work::align_threads`, which fixes it).
@@ -229,6 +241,9 @@ pub enum Event {
     AgentReturned,
     /// An agent failed again within ten minutes of being gone back to, so its rest doubled (`rest::record`).
     FallbackFlapped,
+    /// A check showed that the usage limit a login rested for was reset before its time, so its rest ended
+    /// (`rest::Check`): `agent`, and how many waiting turns went out (`resent`).
+    LimitResetEarly,
     /// A model's own limit moved a turn to the next model on the same login (`from`, `to`: model families).
     ModelFellBack,
     /// Every agent of a chain rested, so the turn's messages wait to go out again when the first one recovers
@@ -243,6 +258,8 @@ pub enum Event {
     AgentSwitchedByUser,
     /// An agent taking over a bot's chat was told what came before (`agent::fallback::carry`).
     HandoffCarried,
+    /// Recorded work recovered for a resumed request.
+    HandoffRecovery,
     /// A bot's agent stopped to give back what it held (`agent::bot::lifecycle`).
     AgentRetired,
     /// A bot's idle agent stayed because something it started runs detached (`agent::bot::lifecycle`), once per
@@ -331,6 +348,8 @@ pub enum Event {
     /// (`unavailable` / `failed`), `servers`, `account_servers`, `background`, `seconds`.
     AgentMcpRead,
     SessionReset,
+    /// A completed Claude task tool returned no readable checklist change. No task data.
+    ClaudeChecklistUnreadable,
     /// The user rewound a chat to one of their messages (`agent::bot::rewind`): `outcome` (`rewound` / `failed` with a
     /// `reason`), `folder` (`kept` / `restored` / `unavailable` / `failed`), `removed` entries, `stopped` a turn.
     ChatRewound,
@@ -387,17 +406,30 @@ pub enum Event {
     WorkflowReplayed,
     /// Final result of one scripted agent call, excluding schema retries.
     WorkflowStepRan,
+    /// Whether the host accepted a request to retry a workflow step.
+    WorkflowStepRetried,
+    /// Opening a workflow step transcript, excluding pagination and refresh.
+    WorkflowActivityOpened,
     /// Computer-wide workflow agent limit: saved, invalid or failed.
     WorkflowLimitChanged,
     /// Local model name changes and workflow preflight outcomes.
     WorkflowModelsChecked,
+    /// Static preview requested on workflow detail (shown, partial or invalid).
+    WorkflowScriptPreview,
     /// A workflow's script wasn't saved, or its save took the steps off the canvas (`problem`:
     /// `workflows::graph::Problem::kind`, `condition_left_canvas`, `left_canvas`, `other`).
     WorkflowScriptSaveFailed,
     WorkflowScriptSubmitted,
     /// Creation of a workflow file (outcome only).
     WorkflowFileCreated,
+    WorkflowDraftClosed,
     WorkflowFileMoved,
+    WorkflowSharedRun,
+    WorkflowProjectReviewed,
+    /// Preview or approval of a registered file.
+    WorkflowFileReviewed,
+    WorkflowComposition,
+    NativeWorkflowSeen,
     /// A script step's reply didn't match its schema (`asked`: `once`, so its bot is asked again, or `again`, so the
     /// step failed).
     WorkflowStepMismatched,
@@ -416,7 +448,8 @@ pub enum Event {
     BotMessageHeld,
     /// What one side of a conversation asked another ended (`state`: `answered`, `passed`, `failed`; `reason`: why it
     /// failed, `store::rounds::Reason`, of which `lost` must stay zero (Bug fixes dashboard); `underWay`: work was left
-    /// between it and its answer for a while) (`chat::rounds`).
+    /// between it and its answer for a while; `endedThread`: whoever has a thread work asked it, and that work was over by
+    /// then) (`chat::rounds`).
     QuestionEnded,
     /// The user stopped a request while its recipient took it up, so its turn didn't run (it ran anyway before 2.62.0).
     BotRequestStoppedStarting,
@@ -539,9 +572,11 @@ pub enum Event {
     /// A new bot's agent said it isn't signed in, so its chat asks to sign in before the first message (`agent`;
     /// Codex on a config provider that needs no ChatGPT login wrongly said so, fixed in 2.58.1).
     SignInAskedBeforeFirst,
-    /// A bot's sign-in card waited on an agent the bot no longer runs as its own, and was cancelled (`agent`: the
-    /// card's; `stage`: `switched` when the bot moved to another agent or login, `answered` when its own agent answered
-    /// with the card still there, which is bug #1118, fixed in 2.64.3).
+    /// An agent's sign-in card went by itself, as nobody needed the sign-in any more (`agent`: the card's; `stage`:
+    /// `switched` when its bot's agents changed, `recovered` for a fallback once an agent above it takes the turns again,
+    /// `over` when its thread's task ended, `answered` when its bot answered with the card still there after such a
+    /// change, which is bug #1118, fixed in 2.64.3, `left` when the host found it as it started, which an older version
+    /// never let go: bug #1861, fixed in 2.67.1).
     StaleSignInCard,
     /// A turn worked on a login Codync showed as signed out although its check said signed in, because a prompt was refused
     /// before (`agent`). Bug: every sign-in done in a terminal outside Codync read signed out until then (#1635).
@@ -562,8 +597,12 @@ pub enum Event {
     FolderTrustGranted,
     /// The user said Not now on that card (`agent`, `place`).
     FolderTrustDeclined,
-    /// A request card closed with no answer (`kind`, `reason`: `age`, `connector_removed`).
+    /// A request card closed with no answer (`kind`; `reason`: `market::requests::over::Why`; for `age`, `connected`:
+    /// whether its connector worked for the bot all the same).
     ConnectionRequestExpired,
+    /// A request card's answer didn't complete it (`connectorRequestFinish`; `kind`, `source`: `chat`, `thread` or
+    /// `group`, `error`). Bug: through 2.67.0 `actor_gone` for every card in a thread whose work had ended.
+    ConnectionRequestFailed,
     /// The user looked at a thread they started whose dot was white or red, so it went on every device (`dot`:
     /// `unread`, `failed`).
     ThreadSeen,
@@ -610,8 +649,14 @@ pub enum Event {
     ThreadAgentTurn,
     /// An agent began a turn by itself that no chat shows (`agent`, `why`).
     OwnTurnUnshown,
-    /// An agent began a turn by itself right after the user stopped its last (`agent`): the Stop didn't stop it.
+    /// A message of the user's still waited as the agent began its second turn by itself in the running one (`agent`,
+    /// `chat`): turns of its own go ahead of it.
+    OwnTurnBeforeMessage,
+    /// An agent told to stop in two rounds it began after the user's Stop began a third (`agent`): that didn't end its goal.
     OwnTurnAfterStop,
+    /// The user pressed Stop again, in a turn the agent began by itself right after a Stop pressed between two (`agent`,
+    /// `goal`): that one was lost.
+    StopBetweenRoundsLost,
     /// The host's request for a thread's report (`settling`): asked, and what came of it (`action`: `asked`, `hung`,
     /// `reported`, `no_report`, `ended`, `background`, `overdue`; `why`: `no_text`, `background_ended`,
     /// `background_stopped`, `detached_ended`, `question_taken_back`, `invalid`; `agent`).
@@ -644,6 +689,9 @@ pub enum Event {
     /// `git`), so it stays; sent again at each later look while it stays (Git before 2.31 left every one, fixed in
     /// #743).
     WorktreeRemoveFailed,
+    /// A worktree whose task was over stays for another worktree inside it, whose work used to go with the folder
+    /// (`reason`: `changes`, `commits`, `locked`, `agent`, `unread`); sent again at each later look while it stays.
+    WorktreeHeldByNested,
     /// Programs a thread left running in its worktree (a sandbox, a dev server started through its shell) were
     /// stopped (`count`; `when`: `task_end`, `removal`) (`work::leftovers`).
     OrphanDevServersStopped,
@@ -734,6 +782,9 @@ pub enum Event {
     ConnectorInstalled,
     /// `installConnector` failed: its `error` category, never the message.
     ConnectorInstallFailed,
+    /// An app card's sign-in couldn't start (`composioConnect`; `error`: `no_key` when this computer has no Composio
+    /// key). Bug: through 2.67.0 a bot's `request_app` posted such a card on every computer without one (#1907).
+    AppConnectFailed,
     ConnectorsImported,
     BotsImported,
     BotsExported,
@@ -850,6 +901,9 @@ pub enum Event {
     PlanViewed,
     /// A plan thread's plan opened as a tab of the desktop's panel, or found no tab for it.
     PlanTabOpened,
+    /// In a low desktop window More took the place of four of the rail's pages; one was opened from it.
+    RailMoreShown,
+    RailMoreUsed,
     /// Group by computer or Group by status was switched on the desktop's Bots or Threads list.
     ListLayoutChanged,
     /// A folded Threads heading showed a coral mark: whose thread gave it and whether bot threads' status shows.
@@ -861,6 +915,8 @@ pub enum Event {
     /// A text of the desktop's window ran past the button or title it stands on.
     TextOverflow,
     BotDragRefused,
+    /// A new group chat on the desktop where several computers could have it: made, failed, or what stood in the way.
+    GroupPlaced,
     /// The Bots list's Hidden section was folded or unfolded; a hidden bot was shown again from the list or the palette.
     HiddenSectionToggled,
     BotUnhidden,
@@ -897,6 +953,9 @@ pub enum Event {
     NetworkFailed,
     /// Stop took back a request still waiting for a computer that is away, so it never went.
     NetworkLetterTakenBack,
+    /// This computer dropped its connections to the others on waking from a sleep they could outlive (`seconds`,
+    /// `calls`) (`network::count_dropped`).
+    NetworkConnectionsDropped,
     /// A bot's tool called another of the user's computers (`network::calls::ask`): `op`, `outcome`, how long, how much.
     RemoteCall,
     /// Another computer's call was answered here (`remote_work`): `op`, `outcome`, `failure`, `sandboxed`.
@@ -937,6 +996,8 @@ pub enum Event {
     ModeSwitchedInTurn,
     /// *Stop and apply now*: a turn stopped to go on in the mode picked (`outcome`, `analytics::ModeApplied`).
     ModeAppliedNow,
+    /// Nothing had come from a turn's agent for so long that a card said so (`outcome`, `analytics::SilenceEnd`).
+    TurnWentSilent,
     /// A session opened on its agent's default model, the bot's stored one being refused and no longer listed; the
     /// stored model was cleared.
     BotModelDropped,
@@ -988,12 +1049,15 @@ impl Event {
             Self::OrphanAgentsStopped => "orphan_agents_stopped",
             Self::HandoffRestoreFailed => "handoff_restore_failed",
             Self::BotActorMissing => "bot_actor_missing",
+            Self::BotActorDied => "bot_actor_died",
+            Self::BotHeldUp => "bot_held_up",
             Self::BotAgentReverted => "bot_agent_reverted",
             Self::OnboardingCompleted => "onboarding_completed",
             Self::ComputerAccessFinished => "computer_access_finished",
             Self::ComputerAccessResumed => "computer_access_resumed",
             Self::SignInStarted => "sign_in_started",
             Self::SignInFailed => "sign_in_failed",
+            Self::DesktopAuthIssue => "desktop_auth_issue",
             Self::SignedIn => "signed_in",
             Self::SignedOut => "signed_out",
             Self::SecretNotKept => "secret_not_kept",
@@ -1080,20 +1144,24 @@ impl Event {
             Self::QueuedMessageRecalled => "queued_message_recalled",
             Self::TurnStopped => "turn_stopped",
             Self::StopForced => "stop_forced",
+            Self::SessionStartStalled => "session_start_stalled",
             Self::TurnFinished => "turn_finished",
             Self::PartingPassCut => "parting_pass_cut",
             Self::AgentFellBack => "agent_fell_back",
+            Self::ParkedSessionResetFailed => "parked_session_reset_failed",
             Self::FallbackMissed => "fallback_missed",
             Self::FallbackReasonMissing => "fallback_reason_missing",
             Self::ThreadFallbacksStale => "thread_fallbacks_stale",
             Self::ChatModelPicked => "chat_model_picked",
             Self::AgentReturned => "agent_returned",
             Self::FallbackFlapped => "fallback_flapped",
+            Self::LimitResetEarly => "limit_reset_early",
             Self::ModelFellBack => "model_fell_back",
             Self::Resend => "resend",
             Self::NetworkWait => "network_wait",
             Self::AgentSwitchedByUser => "agent_switched_by_user",
             Self::HandoffCarried => "handoff_carried",
+            Self::HandoffRecovery => "handoff_recovery",
             Self::AgentRetired => "agent_retired",
             Self::AgentIdleHeld => "agent_idle_held",
             Self::ProjectFolderWithheld => "project_folder_withheld",
@@ -1133,6 +1201,7 @@ impl Event {
             Self::ModelListFetched => "model_list_fetched",
             Self::AgentMcpRead => "agent_mcp_read",
             Self::SessionReset => "session_reset",
+            Self::ClaudeChecklistUnreadable => "claude_checklist_unreadable",
             Self::ChatRewound => "chat_rewound",
             Self::PermissionAnswered => "permission_answered",
             Self::ApprovalCut => "approval_cut",
@@ -1161,12 +1230,21 @@ impl Event {
             Self::WorkflowWorktree => "workflow_worktree",
             Self::WorkflowReplayed => "workflow_replayed",
             Self::WorkflowStepRan => "workflow_step_ran",
+            Self::WorkflowStepRetried => "workflow_step_retried",
+            Self::WorkflowActivityOpened => "workflow_activity_opened",
             Self::WorkflowModelsChecked => "workflow_models_checked",
             Self::WorkflowLimitChanged => "workflow_limit_changed",
             Self::WorkflowScriptFailed => "workflow_script_failed",
+            Self::NativeWorkflowSeen => "native_workflow_seen",
+            Self::WorkflowComposition => "workflow_composition",
+            Self::WorkflowSharedRun => "workflow_shared_run",
+            Self::WorkflowFileReviewed => "workflow_file_reviewed",
+            Self::WorkflowProjectReviewed => "workflow_project_reviewed",
             Self::WorkflowFileMoved => "workflow_file_moved",
+            Self::WorkflowDraftClosed => "workflow_draft_closed",
             Self::WorkflowFileCreated => "workflow_file_created",
             Self::WorkflowScriptSubmitted => "workflow_script_submitted",
+            Self::WorkflowScriptPreview => "workflow_script_preview",
             Self::WorkflowScriptSaveFailed => "workflow_script_save_failed",
             Self::WorkflowStepMismatched => "workflow_step_mismatched",
             Self::WorkflowRunEmpty => "workflow_run_empty",
@@ -1229,6 +1307,7 @@ impl Event {
             Self::FolderTrustGranted => "folder_trust_granted",
             Self::FolderTrustDeclined => "folder_trust_declined",
             Self::ConnectionRequestExpired => "connection_request_expired",
+            Self::ConnectionRequestFailed => "connection_request_failed",
             Self::ThreadSeen => "thread_seen",
             Self::ThreadAlertSkipped => "thread_alert_skipped",
             Self::AlertPushed => "alert_pushed",
@@ -1246,7 +1325,9 @@ impl Event {
             Self::ToolTitleFallback => "tool_title_fallback",
             Self::ThreadAgentTurn => "thread_agent_turn",
             Self::OwnTurnUnshown => "own_turn_unshown",
+            Self::OwnTurnBeforeMessage => "own_turn_before_message",
             Self::OwnTurnAfterStop => "own_turn_after_stop",
+            Self::StopBetweenRoundsLost => "stop_between_rounds_lost",
             Self::ThreadSettled => "thread_settled",
             Self::ThreadPhaseInvalid => "thread_phase_invalid",
             Self::MessageRouted => "message_routed",
@@ -1258,6 +1339,7 @@ impl Event {
             Self::ThreadMessageMisrouted => "thread_message_misrouted",
             Self::WorktreeFillFailed => "worktree_fill_failed",
             Self::WorktreeRemoveFailed => "worktree_remove_failed",
+            Self::WorktreeHeldByNested => "worktree_held_by_nested",
             Self::OrphanDevServersStopped => "orphan_dev_servers_stopped",
             Self::TaskWordsShown => "task_words_shown",
             Self::WorkRecalled => "work_recalled",
@@ -1303,6 +1385,7 @@ impl Event {
             Self::ScreenTakenOver => "screen_taken_over",
             Self::ConnectorInstalled => "connector_installed",
             Self::ConnectorInstallFailed => "connector_install_failed",
+            Self::AppConnectFailed => "app_connect_failed",
             Self::ConnectorsImported => "connectors_imported",
             Self::BotsImported => "bots_imported",
             Self::BotsExported => "bots_exported",
@@ -1366,12 +1449,15 @@ impl Event {
             Self::PreviewOpened => "preview_opened",
             Self::PlanViewed => "plan_viewed",
             Self::PlanTabOpened => "plan_tab_opened",
+            Self::RailMoreShown => "rail_more_shown",
+            Self::RailMoreUsed => "rail_more_used",
             Self::ListLayoutChanged => "list_layout_changed",
             Self::ThreadsHeadingMark => "threads_heading_mark",
             Self::MarkdownMarkerShown => "markdown_marker_shown",
             Self::ApprovalOutcomeOverflow => "approval_outcome_overflow",
             Self::TextOverflow => "text_overflow",
             Self::BotDragRefused => "bot_drag_refused",
+            Self::GroupPlaced => "group_placed",
             Self::HiddenSectionToggled => "hidden_section_toggled",
             Self::BotUnhidden => "bot_unhidden",
             Self::NotificationLevelSet => "notification_level_set",
@@ -1391,6 +1477,7 @@ impl Event {
             Self::NetworkChanged => "network_changed",
             Self::NetworkFailed => "network_failed",
             Self::NetworkLetterTakenBack => "network_letter_taken_back",
+            Self::NetworkConnectionsDropped => "network_connections_dropped",
             Self::RemoteCall => "remote_call",
             Self::RemoteCallServed => "remote_call_served",
             Self::RemoteGrantChanged => "remote_grant_changed",
@@ -1409,6 +1496,7 @@ impl Event {
             Self::ApprovalsSyncFailed => "approvals_sync_failed",
             Self::ModeSwitchedInTurn => "mode_switched_in_turn",
             Self::ModeAppliedNow => "mode_applied_now",
+            Self::TurnWentSilent => "turn_went_silent",
             Self::BotModelDropped => "bot_model_dropped",
             Self::QueuedMessageRestored => "queued_message_restored",
             Self::CardKept => "card_kept",

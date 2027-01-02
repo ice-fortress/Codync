@@ -5,6 +5,7 @@ import Foundation
 /// message events come from the computer's host instead. Every value is a count, a boolean or a
 /// name from these enums: nothing typed by the user can get in.
 public enum AnalyticsEvent: Equatable, Sendable {
+    case widgetOutsideStatusRecovered
     /// nil = couldn't be read; left out.
     case appOpened(notifications: Notifications? = nil, widgets: Int? = nil)
     case onboardingStepViewed(OnboardingStep)
@@ -72,10 +73,14 @@ public enum AnalyticsEvent: Equatable, Sendable {
     /// A drop on the Bots list didn't hold (desktop: landed on another computer's row it can't join). `grouped: false`
     /// is the merged-list bug (Group by computer off): 0 since its fix.
     case botDragRefused(grouped: Bool)
+    /// New group chat, with more than one computer: one got the group, or why bots can't share one (each reason once while the form is open).
+    case groupPlaced(GroupPlacement, computers: Int)
     /// The Threads list moved as a computer's first answer came after launch: the copy it opened with lacked or
     /// disagreed with *Show bot threads' status*, or listed no older threads the first page had. The `_without_copy`
     /// causes are the reorder-on-open bug fixed in 2.58.1: they fire only on a launch with no saved copy yet.
     case threadListMovedOnOpen(ThreadListMove)
+    /// The Bots list said *No bots yet* of a computer that had bots still to send: the bug of a list that doesn't wait.
+    case botListEmptyEarly
     /// The Bots list's Hidden section was unfolded (`open`) or folded, on this device.
     case hiddenSectionToggled(open: Bool)
     /// A hidden bot was shown in the Bots list again, from its row's menu in the Hidden section.
@@ -95,6 +100,8 @@ public enum AnalyticsEvent: Equatable, Sendable {
     case chatScrollStuttered(ScrollStutter, working: Bool)
     /// Glass turned light by itself, once per start of the app and reason.
     case glassLightened(LightGlassReason)
+    /// The keyboard was still up a second after a drag down or a tap on empty ground should have put it away.
+    case keyboardStayed(KeyboardGesture)
     case switchNoticeTruncated
     /// The bot of the open chat was deleted elsewhere (another device, the computer): the chat closes instead of
     /// staying on as an empty page.
@@ -112,6 +119,8 @@ public enum AnalyticsEvent: Equatable, Sendable {
     /// No app opened a link the user tapped (iOS answered false).
     case linkOpenFailed(Link)
     case voiceCallStarted(VoiceEngine)
+    /// A call went on while another page than its bot's chat was in front, once per call.
+    case voiceCallLeftChat
     /// How one engine of a call fared, when it's replaced or the call ends: milliseconds until it was ready (nil:
     /// never), reconnects, the first phase stuck too long, why it failed.
     /// `searches`: with Gemini's Google Search on, the answers that came with its suggestions (never the query); nil when off.
@@ -197,8 +206,18 @@ public enum AnalyticsEvent: Equatable, Sendable {
     /// A Plan item (+ → Plan, or `/plan` in the list) chosen where the bot's chat opens no plan thread: why (the host's
     /// `planUnavailable.reason`) and where. The host's own `plan_unavailable` counts its refusals (`at`: open, turn, switch).
     case planUnavailable(reason: String, at: PlanUnavailableAt)
-    /// A tap on a computer's heading in the bot list: what it did (fold its bots, or open its Workflows or Extensions).
+    /// A tap on a computer's heading in the bot list: what it did (fold its bots, or reconnect).
     case computerHeadingTapped(ComputerHeadingTarget)
+    /// The drawer closed again: which list was in it, what had opened it, and what closed it.
+    case drawerUsed(DrawerList, DrawerOpening, DrawerEnd)
+    /// A finger slid along the row of tabs: whether another tab was picked as it lifted, and how the iPhone drew the lens.
+    case tabsSlid(picked: Bool, lens: TabLens)
+    /// A new thread was asked for: where.
+    case newThreadOpened(NewThreadPlace)
+    /// The thread the Threads tab was to show isn't on its computer any more: where it came from.
+    case threadGone(AwaitedThread)
+    /// A search on the More tab: what a tap opened from it, or how it was closed when nothing was; `error` only with `failed`.
+    case moreSearched(MoreSearch, error: MoreSearchError? = nil)
     /// The notice that a bot would keep two memories (its harness's own and Codync's), answered: turned on or not.
     case memoryBothOnAnswered(confirmed: Bool)
     /// Something from another app's share sheet handed to a bot, or why it wasn't; never names or content.
@@ -320,8 +339,9 @@ public enum AnalyticsEvent: Equatable, Sendable {
     /// Why a picture action failed: its bytes aren't there, it couldn't be read or encoded, the pasteboard write
     /// failed, or a download failed. Never the picture or its name.
     public enum ImageError: String, Sendable { case unavailable, convert, clipboard, transfer }
-    /// Where a connector's detail sheet opened: Extensions' catalog, or a chat's connection request.
-    public enum ConnectorFrom: String, Sendable { case extensions, chat }
+    /// Where a connector's detail sheet opened: the Extensions page's catalog, the search over the phones' cards, or a
+    /// chat's connection request.
+    public enum ConnectorFrom: String, Sendable { case extensions, search, chat }
     /// What a connector's detail sheet showed as it opened.
     public enum ConnectorState: String, Sendable {
         case notConnected = "not_connected", connected, needsSignIn = "needs_sign_in", needsRuntime = "needs_runtime"
@@ -362,7 +382,22 @@ public enum AnalyticsEvent: Equatable, Sendable {
             self.recent = recent
         }
     }
-    public enum ComputerHeadingTarget: String, Sendable { case fold, workflows, extensions, reconnect }
+    public enum ComputerHeadingTarget: String, Sendable { case fold, reconnect }
+    public enum DrawerList: String, Sendable { case bots, threads }
+    public enum DrawerOpening: String, Sendable { case swipe, button }
+    /// `row`: one was tapped; `new`: its New thread was; `closed`: the page was taken back without one; `left`: a link, an
+    /// alert or a shortcut opened something else.
+    public enum DrawerEnd: String, Sendable { case row, new, closed, left }
+    /// `settings`: Reduce Transparency is on; `compiling`, `failed`: no shader yet, or none at all.
+    public enum TabLens: String, Sendable { case drawn, settings, compiling, failed }
+    /// `drawer`: the + over the thread list; `tab`: a second tap on the Threads tab.
+    public enum NewThreadPlace: String, Sendable { case drawer, tab }
+    /// `launch`: the one shown last; `notification`: a tapped one's.
+    public enum AwaitedThread: String, Sendable { case launch, notification }
+    /// `left`: closed over results; `nothing`: closed without any; `failed`: closed while something couldn't be answered.
+    public enum MoreSearch: String, Sendable { case workflow, agent, skill, connector, left, nothing, failed }
+    /// `unreachable`: the computer couldn't be reached; `catalog`: it could, but got no skills or connectors to list.
+    public enum MoreSearchError: String, Sendable { case unreachable, catalog }
     public enum ConversationFold: String, Sendable { case talks, records, steps }
     public enum OutsideThread: String, Sendable { case thread, reply, question }
     public enum PlanLink: String, Sendable { case working, plan }
@@ -398,8 +433,8 @@ public enum AnalyticsEvent: Equatable, Sendable {
     public enum Screen: String, Sendable {
         case bots, state, chat, botDetails = "bot_details", botComputer = "bot_computer", memory, routines, marketplace
         case settings, computers, usage, account, pairing, voiceSettings = "voice_settings", remoteScreen = "remote_screen", ownBrowser = "own_browser"
-        case browserSessions = "browser_sessions"
-        case library, artifact, network, thread, allWork = "all_work", threadUsage = "thread_usage"
+        case more, browserSessions = "browser_sessions"
+        case library, artifact, network, thread, newThread = "new_thread", allWork = "all_work", threadUsage = "thread_usage"
         case workflows, workflow, workflowRun, workflowStep
     }
 
@@ -555,6 +590,7 @@ public enum AnalyticsEvent: Equatable, Sendable {
 
     var name: String {
         switch self {
+        case .widgetOutsideStatusRecovered: "widget_outside_status_recovered"
         case .appOpened: "app_opened"
         case .onboardingStepViewed: "onboarding_step_viewed"
         case .onboardingCompleted: "onboarding_completed"
@@ -594,7 +630,9 @@ public enum AnalyticsEvent: Equatable, Sendable {
         case .listLayoutChanged: "list_layout_changed"
         case .threadsHeadingMark: "threads_heading_mark"
         case .botDragRefused: "bot_drag_refused"
+        case .groupPlaced: "group_placed"
         case .threadListMovedOnOpen: "thread_list_moved_on_open"
+        case .botListEmptyEarly: "bot_list_empty_early"
         case .hiddenSectionToggled: "hidden_section_toggled"
         case .botUnhidden: "bot_unhidden"
         case .skillChipRemoved: "skill_chip_removed"
@@ -603,6 +641,7 @@ public enum AnalyticsEvent: Equatable, Sendable {
         case .chatPictureMoved: "chat_picture_moved"
         case .chatScrollStuttered: "chat_scroll_stuttered"
         case .glassLightened: "glass_lightened"
+        case .keyboardStayed: "keyboard_stayed"
         case .openChatBotDeleted: "open_chat_bot_deleted"
         case .detailsPageOutOfView: "details_page_out_of_view"
         case .chatScrollUndone: "chat_scroll_undone"
@@ -610,6 +649,7 @@ public enum AnalyticsEvent: Equatable, Sendable {
         case .linkOpened: "link_opened"
         case .linkOpenFailed: "link_open_failed"
         case .voiceCallStarted: "voice_call_started"
+        case .voiceCallLeftChat: "voice_call_left_chat"
         case .voiceCallQuality: "voice_call_quality"
         case .screenViewed: "screen_viewed"
         case .remoteScreenPaused: "remote_screen_paused"
@@ -649,6 +689,11 @@ public enum AnalyticsEvent: Equatable, Sendable {
         case .planViewed: "plan_viewed"
         case .planUnavailable: "plan_unavailable"
         case .computerHeadingTapped: "computer_heading_tapped"
+        case .drawerUsed: "drawer_used"
+        case .tabsSlid: "tabs_slid"
+        case .newThreadOpened: "new_thread_opened"
+        case .threadGone: "thread_gone"
+        case .moreSearched: "more_searched"
         case .memoryBothOnAnswered: "memory_both_on_answered"
         case .shareSent: "share_sent"
         case .composerFilesPasted: "composer_files_pasted"
@@ -661,6 +706,7 @@ public enum AnalyticsEvent: Equatable, Sendable {
 
     var properties: [String: Analytics.Value] {
         switch self {
+        case .widgetOutsideStatusRecovered: return [:]
         case let .appOpened(notifications, widgets):
             var p: [String: Analytics.Value] = [:]
             p["notifications"] = notifications.map { .string($0.rawValue) }
@@ -675,12 +721,21 @@ public enum AnalyticsEvent: Equatable, Sendable {
             return p
         case .signedOut, .accessRequested, .continuedWithoutAccount, .computerFoundOnNetwork, .addToAccountAsked,
              .addToAccountCompleted, .imagePreviewOpened, .whatsNewShown, .settingsUndoPreserved, .conversationFindOpened, .openChatBotDeleted, .createdBotOpened,
-             .detailsPageOutOfView, .chatScrollUndone, .composerCameraOpened: return [:]
+             .detailsPageOutOfView, .chatScrollUndone, .composerCameraOpened, .botListEmptyEarly, .voiceCallLeftChat: return [:]
         case let .agentBrowsed(outcome): return ["outcome": .string(outcome.rawValue)]
         case let .conversationFindSearched(found), let .quoteOpened(found), let .groupTaskOpened(found): return ["found": .bool(found)]
         case let .conversationOpened(found, concluded): return ["found": .bool(found), "concluded": .bool(concluded)]
         case let .conversationUnfolded(what, count): return ["what": .string(what.rawValue), "count": .int(count)]
         case let .computerHeadingTapped(target): return ["target": .string(target.rawValue)]
+        case let .drawerUsed(list, by, ended):
+            return ["list": .string(list.rawValue), "by": .string(by.rawValue), "ended": .string(ended.rawValue)]
+        case let .tabsSlid(picked, lens): return ["picked": .bool(picked), "lens": .string(lens.rawValue)]
+        case let .newThreadOpened(by): return ["by": .string(by.rawValue)]
+        case let .threadGone(from): return ["from": .string(from.rawValue)]
+        case let .moreSearched(outcome, error):
+            var p: [String: Analytics.Value] = ["outcome": .string(outcome.rawValue)]
+            p["error"] = error.map { .string($0.rawValue) }
+            return p
         case let .memoryBothOnAnswered(confirmed): return ["confirmed": .bool(confirmed)]
         case let .outsideThreadOpened(kind): return ["kind": .string(kind.rawValue)]
         case let .needsYouOpened(target): return ["target": .string(target.rawValue)]
@@ -740,6 +795,7 @@ public enum AnalyticsEvent: Equatable, Sendable {
         case let .listLayoutChanged(list, option, on): return ["list": .string(list.rawValue), "option": .string(option.rawValue), "on": .bool(on)]
         case let .threadsHeadingMark(source, botStatus): return ["source": .string(source.rawValue), "bot_status": .bool(botStatus)]
         case let .botDragRefused(grouped): return ["grouped": .bool(grouped)]
+        case let .groupPlaced(placement, computers): return placement.properties.merging(["computers": .int(computers)]) { own, _ in own }
         case let .threadListMovedOnOpen(cause): return ["cause": .string(cause.rawValue)]
         case let .hiddenSectionToggled(open): return ["open": .bool(open)]
         case let .botUnhidden(source): return ["source": .string(source.rawValue)]
@@ -749,6 +805,7 @@ public enum AnalyticsEvent: Equatable, Sendable {
         case let .commandBubbleUnresolved(place): return ["where": .string(place.rawValue)]
         case let .chatPictureMoved(place): return ["size": .string(place.rawValue)]
         case let .glassLightened(reason): return ["reason": .string(reason.rawValue)]
+        case let .keyboardStayed(gesture): return ["by": .string(gesture.rawValue)]
         case let .chatScrollStuttered(stutter, working): return ["late": .string(stutter.rawValue), "working": .bool(working)]
         case let .linkOpened(link), let .linkOpenFailed(link): return ["link": .string(link.rawValue)]
         case let .voiceCallStarted(engine): return ["engine": .string(engine.rawValue)]

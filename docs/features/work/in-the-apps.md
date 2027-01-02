@@ -80,20 +80,33 @@ counts as having 3 seats.
 
 ## Every bot's work
 
-The phones' **Threads** tab and the desktop's Threads page list every bot's threads
+The drawer of the phones' **Threads** tab ([the tab](../../design/ui-conventions/phone-navigation.md#threads)) and the
+desktop's Threads page list every bot's threads
 ([threads open beside the user](../../design/ui-conventions.md#threads-open-beside-the-user)). In the terminal `E` from
 the roster opens the page of every bot with a live or waiting task or a plan not started yet: a heading per bot, in the
 roster's order, over its Threads rows and its numbered Event box rows, with the keys above. `↵` on a name opens that
 bot's Details. With no work anywhere it says `No work`, and an open page closes once nothing is left.
 
-**A roster row's line** is the most pressing thing (`rosterLine`): what the chat waits for, **Needs you** for a task's
-card, what the chat does, `2 working · 3 waiting`, else the last message.
+**A roster row's line** is the most pressing thing (`rosterLine`, `botLine` on Android): what the chat waits for,
+**Needs you** for a task's card, what the chat does, `2 working · 3 waiting`. With none of them the desktop and the
+terminal show the last message; the phones do only after a failed turn, and say what a bot is until its first message
+([the bot list](../../design/ui-conventions/phone-bot-list.md)).
 
 **Away from the chat** a client follows `bot.outside` ([outside the chat](../work.md#outside-the-chat)), and the chat's
 own status with a host that doesn't send it: the avatar's mood and needs-you badge on every client, the desktop's
 island and tray, the iPhone's Live Activity and the widgets, Android's ongoing notification and widgets. So a bot whose
 chat is idle shows working while its tasks work. An update that comes by push carries the status only: the line needs
 the app.
+
+**Known gaps of the phones' Threads list:**
+
+- **It can stop early at [older threads](../work.md#older-threads).** It asks for the next page as its end comes into
+  view, and again each time the number of its threads changes. A page whose threads are all listed already, as after a
+  day on which many ended, changes nothing, so the list stays there until its end has left the view and come back. Tried
+  on Android (`ThreadListView.kt`), read in the code on iPhone (`ThreadList.swift`). The desktop asks again after every page
+  (`ListEnd`).
+- **The count beside a heading of Group by status** is in the heading's `secondary` ink on iPhone. On Android, on the
+  desktop and in the iPhone's own bot list it is in `tertiary`.
 
 ## A thread's page
 
@@ -104,14 +117,36 @@ How each client opens one and what its header holds: [conversation details](../.
   conversation the task was handed out in.
 - **What the thread put in the bot's chat** (`data.thread.id` is the thread's) joins its transcript in time order, the
   thread's own first at the same moment, but the card it waits on is always last (`threadEntries`).
+- **⋯ on the phones** leaves out what would only lead back: in the bot's details both **Open chat** and **Details**,
+  and in a thread opened over its bot's chat **Open chat** (iPhone; Android opens that thread in the bot's details, so
+  it has neither).
+- **The title on the phones** takes the room the buttons at the top right leave; a tap on it shows it whole
+  (`TaskWordsSheet`). Where they leave hardly any:
+  - **iPhone**: the system's bar draws no title at all with less than about 75 points for it (measured on iOS 27.2; iOS 26
+    wasn't tried), as beside a pull request, **Try again**, the ring and **⋯** on a phone 375 points wide, or a pull
+    request and a plan on one of 402. The page sees that (`ThreadBar`) and shows the title and how the thread stands on a
+    line of their own under the bar, on the page's ground: there messages end at an edge and don't blur away. With more
+    room they stay in the bar, cut: at 402 points a failed thread with a pull request keeps the first letters of both.
+  - **Android** has no such line and cuts the title. From a text size of 1.5 times a plan thread's **Planning · read
+    only** is one line, cut too where it has no room, and the header's blur reaches down to it (`HeaderEdge`), so no
+    message reads through it. Known limits at twice the size: on a phone 375 dp wide that line reads **Plannin…**, and on
+    one of 320 dp only the bot's avatar is left of the title beside a pull request and a plan (a tap on it opens the same
+    sheet), and only dots beside a pull request and **Try again**.
 - **The message box** (**Message this thread**) shows where the host says `talk`, with + for files where it says
   `talkFiles`. Each client keeps a draft per task, apart from the chat's. The phones have no dictation there; the
   desktop has.
+- **A new thread's box on the phones** ([its page](../../design/ui-conventions/new-thread.md)) has one draft per
+  computer, whoever the thread is with; its words go along to a bot on another computer. They leave the draft, and the
+  box, as soon as the computer took the message, also with the page left meanwhile (`AccountStore.begin` on iPhone,
+  `beginThread` on Android), so words typed from then on are the next thread's. Known limit: with words typed before
+  that nothing is taken out, and the words sent stay in front of them.
 - **A message that waits** offers **Edit**, **Send now** and **Remove**: under its bubble on the desktop, which reads
   **Queued**, and in the tray over the box on the phones, as a chat's.
 - **A thread that takes no message** has no box and one quiet line where its result has another owner: *Read only:
   another bot's request*, or *a routine's run* on a host before `hello.routineRunsTalk`; **Stop** is beside it while it
-  runs. A thread that is gone has neither.
+  runs. A thread that is gone has neither. Known limit on the phones' **Threads** tab (read in the code): one dropped on
+  another device while the tab has it stays as it was last seen, its box too, until another one is opened
+  (Android `ThreadsPlace.page`, iPhone `ThreadChatView.current`).
 
 In the terminal the box takes the keys with `i` or `↵` and gives them back with `Esc`, so the page's letters type while
 it has them; `↵` sends, `⇧↵` or `^j` starts a new line, and what waits takes the chat's `S` (now), `D` (remove) and

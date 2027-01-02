@@ -234,6 +234,21 @@ pub fn subagent_steps_closed(hub: &Hub, agent: &str, when: StepsClosed, steps: u
     capture(hub, Event::SubagentStepsClosed, obj(json!({"agent": agent, "when": when, "steps": steps})));
 }
 
+/// What a bot waited for (`bot_held_up`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldUpBy {
+    /// Which programs its agent runs, read from the system (`agent::bot::background_work`).
+    Programs,
+    /// A version of its own folder, saved before its turn (`agent::versions`).
+    FolderVersion,
+}
+
+/// `bot_held_up`: a bot waited `seconds` for one step around its agent's work, taking no message meanwhile.
+pub fn bot_held_up(hub: &Hub, by: HeldUpBy, seconds: u64) {
+    capture(hub, Event::BotHeldUp, obj(json!({"by": by, "seconds": seconds})));
+}
+
 /// `stop_forced`: the agent of a turn the user stopped ignored the cancel until the host stopped its process.
 /// `adapter`: as `turn_finished`'s, so Codync's own adapters read apart. What the turn was doing then: `tool`, the kind
 /// of a tool call still running (`execute`, `other`, ...); `streaming`, `text` or `thought` when it was writing one;
@@ -253,6 +268,32 @@ pub fn stop_forced(
         obj(
             json!({"agent": agent, "adapter": adapter, "tool": tool, "streaming": streaming, "silent_secs": silent_secs}),
         ),
+    );
+}
+
+/// How a turn's start that waited on its agent went on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StalledStart {
+    /// The agent did what was asked of it, after the user allowed it.
+    Allowed,
+    /// The user turned it down.
+    TurnedDown,
+    /// The agent gave it up by itself.
+    Failed,
+    /// It never answered.
+    Timeout,
+    /// The user (or what else ends a turn) stopped the start.
+    Stopped,
+}
+
+/// `session_start_stalled`: before `agent` heard a turn's prompt, it kept `request` (an ACP session method, without
+/// `session/`) waiting: `asked`, a card asked the user something first, or it didn't answer.
+pub fn session_start_stalled(hub: &Hub, agent: &str, request: &str, outcome: StalledStart, seconds: u64, asked: bool) {
+    capture(
+        hub,
+        Event::SessionStartStalled,
+        obj(json!({"agent": agent, "request": request, "outcome": outcome, "seconds": seconds, "asked": asked})),
     );
 }
 
@@ -280,11 +321,21 @@ pub enum Missed {
     NoAttempt,
     OwnTurnNoReason,
     NotResent,
+    Unread,
+    /// An agent the turn failed on could answer again (it signed in, its limit reset), and the turn ended all the same.
+    CameBack,
 }
 
 /// `fallback_missed`: a bot with fallbacks had a turn fail on `agent` that the chain couldn't take on.
 pub fn fallback_missed(hub: &Hub, agent: &str, cause: Missed) {
     capture(hub, Event::FallbackMissed, obj(json!({"agent": agent, "cause": cause})));
+}
+
+/// `fallback_missed` for an `error` that nothing the host reads explains (`acp::failure_words`), so the bot stayed.
+/// `agent_reason`: what a looser look at its words finds, which says what the list there lacks.
+pub fn fallback_unread(hub: &Hub, agent: &str, error: &codync_agent::acp::RpcError) {
+    let p = json!({"agent": agent, "cause": Missed::Unread, "agent_reason": reason_of(&error.message)});
+    capture(hub, Event::FallbackMissed, obj(p));
 }
 
 /// `fallback_reason_missing`: the chat's line of a move down the chain couldn't say why the bot left `agent`.
@@ -323,17 +374,24 @@ pub enum StepKind {
 pub enum Returned {
     /// At a turn's start, its rest over.
     Auto,
-    /// Switch back, or a pick of it.
-    Manual,
+    /// Switch back, or a pick of it. `had_room`, a failure: a usage limit still held it though its usage had room
+    /// (`fallback::rests_with_room`), so the user had to.
+    Manual { had_room: bool },
 }
 
 /// `agent_returned`: a conversation left a fallback for `agent`, the head of its chain.
 pub fn agent_returned(hub: &Hub, agent: &str, trigger: Returned) {
-    let trigger = match trigger {
-        Returned::Auto => "auto",
-        Returned::Manual => "manual",
+    let p = match trigger {
+        Returned::Auto => json!({"agent": agent, "trigger": "auto"}),
+        Returned::Manual { had_room } => json!({"agent": agent, "trigger": "manual", "hadRoom": had_room}),
     };
-    capture(hub, Event::AgentReturned, obj(json!({"agent": agent, "trigger": trigger})));
+    capture(hub, Event::AgentReturned, obj(p));
+}
+
+/// `limit_reset_early`: a check of `agent`'s usage showed that the limit its login rested for was reset before its time,
+/// so the rest ended; `resent` turns that waited for it went out.
+pub fn limit_reset_early(hub: &Hub, agent: &str, resent: usize) {
+    capture(hub, Event::LimitResetEarly, obj(json!({"agent": agent, "resent": resent})));
 }
 
 /// `fallback_flapped`: `agent` failed again soon after a conversation went back to it; its rest doubled.
@@ -357,7 +415,7 @@ pub fn model_fell_back(hub: &Hub, agent: &str, from: &str, to: &str) {
 /// `resend`: a turn every agent of the chain rested for, as it waits for the first to recover: `scheduled` (it
 /// waits; `pastSignIn` when it stopped on a fallback that needs a sign-in and waits for an agent above it instead),
 /// `sent` (`signIn` when a sign-in sent it before its time, with `stillResting`, a failure, when every agent of its
-/// chain rests all the same) or `cancelled`.
+/// chain rests all the same; `earlyReset` when a limit reset before its time did) or `cancelled`.
 pub fn resend(hub: &Hub, state: Resend) {
     let p = match state {
         Resend::Scheduled { past_sign_in: true } => json!({"outcome": "scheduled", "pastSignIn": true}),
@@ -366,6 +424,7 @@ pub fn resend(hub: &Hub, state: Resend) {
         Resend::SentOnSignIn { still_resting } => {
             json!({"outcome": "sent", "signIn": true, "stillResting": still_resting})
         }
+        Resend::SentOnEarlyReset => json!({"outcome": "sent", "earlyReset": true}),
         Resend::Cancelled => json!({"outcome": "cancelled"}),
         Resend::ResumedToo => json!({"outcome": "resumed_too"}),
     };
@@ -386,6 +445,8 @@ pub enum Resend {
     SentOnSignIn {
         still_resting: bool,
     },
+    /// The provider reset the limit it waited for before its time.
+    SentOnEarlyReset,
     Cancelled,
     /// A failure: the host starts with a turn it both resumes and sends again, so the agent gets it twice.
     ResumedToo,
@@ -394,6 +455,8 @@ pub enum Resend {
 /// How a turn the network went down under stands (`network_wait`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NetworkWait<'a> {
+    /// The offline turn couldn't be saved for retry.
+    SaveFailed,
     /// It failed offline on `agent`, which would otherwise have moved on for `reason`.
     Waiting {
         agent: &'a str,
@@ -411,6 +474,7 @@ pub fn network_wait(hub: &Hub, state: NetworkWait) {
     let p = match state {
         NetworkWait::Waiting { agent, reason } => json!({"outcome": "waiting", "agent": agent, "reason": reason}),
         NetworkWait::Resent { rests_ended } => json!({"outcome": "resent", "restsEnded": rests_ended}),
+        NetworkWait::SaveFailed => json!({"outcome":"save_failed"}),
         NetworkWait::Cancelled => json!({"outcome": "cancelled"}),
     };
     capture(hub, Event::NetworkWait, obj(p));
@@ -473,8 +537,7 @@ pub enum Carried {
 }
 
 /// `handoff_carried`: `agent` took over a bot's chat and was told `bytes` of it first (never the text).
-/// `login_profile`: it runs on a login profile (never which). `window_known`: a recap sized to the agent's window;
-/// a catch-up never is.
+/// `login_profile`: it runs on a login profile (never which). `window_known`: a recap or catch-up sized to the agent's window.
 pub fn handoff_carried(hub: &Hub, agent: &str, login_profile: bool, kind: Carried, bytes: usize, window_known: bool) {
     let p = json!({"agent": agent, "kind": kind, "bytes": bytes, "window_known": window_known});
     let p = on_login_profile(p, login_profile);
@@ -505,6 +568,11 @@ pub enum Retired {
     /// A sandboxed plan thread's turn ended where its settings can only be put back afterwards (Landlock): the next turn
     /// starts a new process, whose sandbox takes them as they are then.
     SandboxTurnEnded,
+    /// The user changed the keys it was started with: its next turn starts a new process with them, where before 2.67.1
+    /// it went on with the old ones until it stopped. Sent as they change.
+    KeysChanged,
+    /// It had said nothing for long, and the user had it started again.
+    WentSilent,
 }
 
 /// What set how long an unused agent waits before it stops (`agent_retired`'s `timer`).
@@ -646,7 +714,7 @@ pub fn saved_login_settled(hub: &Hub, agent: &str, outcome: codync_agent::backen
 }
 
 /// `agent_server_started`: which server an agent with a choice of two started on (`none`: nothing started), and why
-/// not its own CLI ([`LaunchTrail`](codync_agent::backends::LaunchTrail)); nothing for every other agent.
+/// not its own CLI ([`LaunchTrail`](codync_agent::backends::LaunchTrail)); nothing for every other agent or launch.
 pub fn agent_server_started(hub: &Hub, agent: &str, report: Option<codync_agent::backends::LaunchReport>) {
     let Some(report) = report else { return };
     let server = report.server.map_or("none", codync_agent::backends::Server::as_str);
@@ -990,6 +1058,14 @@ pub(super) fn failure_kind(e: &anyhow::Error) -> (&'static str, Option<&codync_a
     if let Some(f) = e.downcast_ref::<crate::agent::bot::StartFailure>() {
         return (f.kind.category(), None);
     }
+    // The user moved the turn on (`turn_went_silent`).
+    if e.is::<crate::agent::bot::WentSilent>() {
+        return ("went_silent", None);
+    }
+    // Codync's own doing, not the agent's (`bot_actor_died`).
+    if e.is::<crate::agent::bot::Broke>() {
+        return ("actor_died", None);
+    }
     // A background job (dreaming, naming) or side question that got no answer, and a dreaming run's unreadable one.
     if let Some(ended) = e.downcast_ref::<crate::chat::oneshot::JobEnded>() {
         return (ended.category(), None);
@@ -1270,7 +1346,7 @@ mod tests {
         use crate::LockExt as _;
         use crate::chat::calls::context::tests::{bot, hub};
         let hub = hub();
-        let own = bot("b1", "Ada", "/tmp");
+        let own = bot("b1", "Ada", "/nowhere");
         let thread = BotConfig { id: "thread-1".into(), thread_of: Some("b1".into()), ..own.clone() };
         // Its box holds no task at work any more: a run the user stopped has ended by the time its turn does.
         let turn = TurnEnd {
@@ -1345,7 +1421,7 @@ mod tests {
         use crate::chat::calls::context::tests::{bot, hub};
 
         let hub = hub();
-        let cfg = bot("b-turbo", "Turbo", "/tmp");
+        let cfg = bot("b-turbo", "Turbo", "/nowhere");
         let base = TurnEnd {
             outcome: TurnOutcome::Done,
             stop_reason: "end_turn",
@@ -1400,7 +1476,7 @@ mod tests {
         use crate::chat::calls::context::tests::{bot, hub};
 
         let hub = hub();
-        let cfg = BotConfig { backend: "antigravity".into(), ..bot("b-agy", "Agy", "/tmp") };
+        let cfg = BotConfig { backend: "antigravity".into(), ..bot("b-agy", "Agy", "/nowhere") };
         let base = TurnEnd {
             outcome: TurnOutcome::Done,
             stop_reason: "end_turn",

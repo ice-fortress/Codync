@@ -2,11 +2,9 @@ package com.codync.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,12 +75,12 @@ import kotlinx.coroutines.delay
         Box(Modifier.weight(1f).fillMaxWidth().padding(start = Space.s10, end = Space.s10, top = Space.s6).clip(RoundedRectangle(Radius.m))) {
             if (!renderError) TerminalSurface(Modifier.fillMaxSize(), { target -> renderer = target; session.attach(target) }, session::type, session::resized,
                 { renderError = true; store.closeSetupTerminal(owner); renderer = null },
-                openLink = { uri -> val _ = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } },
+                openLink = { uri -> val _ = runCatching { context.openInBrowser(uri) } },
                 copy = { clipboard.setSensitiveText("Agent setup terminal", it) }, created = { renderer = it })
         }
         // The keys a phone keyboard lacks. A sign-in prints a long link and then asks for the code its page shows: one
         // tap copies the one, one pastes the other.
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.s10, vertical = Space.s8), horizontalArrangement = Arrangement.spacedBy(Space.s6)) {
+        Row(Modifier.scrollsAcross().padding(horizontal = Space.s10, vertical = Space.s8), horizontalArrangement = Arrangement.spacedBy(Space.s6)) {
             Key(if (copied) "Copied" else "Copy link", status.link != null) {
                 val link = status.link ?: return@Key
                 clipboard.setPrimaryClip(ClipData.newPlainText("Sign-in link", link))

@@ -39,7 +39,7 @@ rules (which control, which menu) are in [UI conventions](ui-conventions.md).
 | Glass on a phone that saves battery or draws slowly | nearly solid, by itself: [light glass](visual-language/light-glass.md) |
 | Identity | the bot's own color, on its avatar only; an agent's brand colors, on its logo only ([agent logos](#agent-logos)) |
 
-No green or blue in UI chrome (diff `added`/`removed` and a pull request's state glyph, `--pr-*`, excepted), no gradients (an agent's own logo excepted), no status dots beside every row, no
+No green or blue in UI chrome (diff `added`/`removed` and a pull request's state glyph, `--pr-*`, excepted), no gradients (an agent's own logo excepted; the lens under a finger on [the phones' tabs](ui-conventions/phone-tab-lens.md) also has an edge and color at its rim), no status dots beside every row, no
 tinted backgrounds for emphasis. Both themes are designed, not inverted: each token has its dark value in the same file.
 
 The desktop palette is a quiet neutral set (`styles/theme.css`): light ground `#ffffff`, list column `#f6f6f6`, ink
@@ -178,8 +178,7 @@ across the whole chat. A sign-in's card stays a small form, up to 400.
 
 ## Controls
 
-- Icon-only wherever an icon is unambiguous, with a tooltip / accessibility label; words only for answers and choices,
-  and for a failed message's **Try again** link ([ui conventions](ui-conventions.md)).
+- [Icons first](icon-first.md) for clear actions and states. Keep accessible names, tooltips, choices that need words and the **Try again** link.
 - Hover is a fill (`field`) and so are press and a chosen control (`field-strong`), never an outline or a color shift;
   disabled is 40 % opacity.
 - Every tap that shows or hides something animates with `Motion` (`layout` for size, `fade` for appearance); nothing

@@ -27,20 +27,25 @@ pub(in crate::tui) fn step_item(app: &App, bot: Option<&Bot>, i: usize, f: &Fall
     // By its place: two steps on one login, on two models, are two steps.
     if chat && bot.is_some_and(|b| b.agent_step.is_some() && b.step == Some(i + 1)) {
         format!("{item} ({})", tr("In use"))
-    } else if let Some(note) = bot.and_then(|b| rest_note(b, &f.backend, login_profile)) {
+    } else if let Some(note) = bot.and_then(|b| rest_note(b, &f.backend, login_profile, f.model.as_deref())) {
         format!("{item} ({note})")
     } else {
         item
     }
 }
 
-/// A resting login's state, in the interface language: "Usage resets 15:00" or "Resting until 15:00".
-pub(in crate::tui) fn rest_note(bot: &Bot, agent: &str, login_profile: Option<&str>) -> Option<String> {
-    let rest = bot.rests(agent, login_profile, now_ms())?;
+/// A resting step's state ([`Bot::rests`]), in the interface language: "Usage resets 15:00" or "Resting until 15:00".
+pub(in crate::tui) fn rest_note(
+    bot: &Bot,
+    agent: &str,
+    login_profile: Option<&str>,
+    model: Option<&str>,
+) -> Option<String> {
+    let rest = bot.rests(agent, login_profile, model, now_ms())?;
     Some(fill(&tr(rest_phrase(rest.reason)), &[("time", &when_future(rest.until))]))
 }
 
-/// A resting login's phrase before it's translated.
+/// A rest's phrase before it's translated.
 pub(in crate::tui) fn rest_phrase(reason: Reason) -> &'static str {
     if reason == Reason::UsageLimit { "Usage resets {time}" } else { "Resting until {time}" }
 }
@@ -109,10 +114,10 @@ fn chat_step(bot: &Bot) -> Option<OnStep<'_>> {
         on: (step, bot.step_login_profile.as_deref()),
         head: (&bot.backend, bot.login_profile.as_deref()),
         models: (bot.step_model.as_deref(), bot.model.as_deref()),
-        rest: bot
-            .head_rest
-            .filter(|(until, _)| *until > now_ms())
-            .or_else(|| bot.rests(&bot.backend, bot.login_profile.as_deref(), now_ms()).map(|r| (r.until, r.reason))),
+        rest: bot.head_rest.filter(|(until, _)| *until > now_ms()).or_else(|| {
+            let own = bot.rests(&bot.backend, bot.login_profile.as_deref(), bot.model.as_deref(), now_ms());
+            own.map(|r| (r.until, r.reason))
+        }),
         back: bot.head_back,
     })
 }
@@ -140,8 +145,9 @@ pub(in crate::tui) fn thread_step_title(app: &App, task: &WorkTask) -> Option<St
 pub(in crate::tui) fn using_phrase(rest: Option<Reason>) -> Cow<'static, str> {
     match rest {
         Some(Reason::UsageLimit) => Cow::Borrowed("Using {to}: {own} reached its usage limit, resets {time}"),
-        // A provider's refusal is its model's, not the agent's: every client says only that it can't answer.
-        None | Some(Reason::ProviderAuth) => Cow::Borrowed("Using {to} while {own} can't answer"),
+        // A provider's refusal is its model's, not the agent's, and what kept an agent silent isn't known: every client
+        // says only that it can't answer.
+        None | Some(Reason::ProviderAuth | Reason::Silent) => Cow::Borrowed("Using {to} while {own} can't answer"),
         Some(rest) => Cow::Owned(format!("Using {{to}} while {{own}} {}", rest.phrase())),
     }
 }
@@ -226,6 +232,22 @@ mod tests {
             Some("Claude Code has recovered; your next message goes back to it")
         );
         assert!(thread_step_title(&app, &task(serde_json::Value::Null)).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_step_whose_own_model_rests_says_so_and_another_model_of_its_login_is_free() {
+        let mut app = test_app();
+        app.backends = vec![json!({"id": "opencode", "name": "OpenCode"})];
+        let soon = now_ms() + 3_600_000;
+        let rest = json!({"agent": "opencode", "until": soon, "reason": "usageLimit", "model": "gateway/glm"});
+        let bot = json!({"id": "b", "name": "B", "backend": "codex", "resting": [rest]});
+        let bot = Bot::parse(&bot).expect("a bot");
+        let shown = |model: &str| {
+            let step = Fallback { backend: "opencode".into(), model: Some(model.into()), ..Fallback::default() };
+            step_item(&app, Some(&bot), 0, &step, true)
+        };
+        assert_eq!(shown("gateway/glm"), format!("1 OpenCode · gateway/glm (Usage resets {})", when_future(soon)));
+        assert_eq!(shown("gateway/glm-5"), "1 OpenCode · gateway/glm-5");
     }
 
     #[tokio::test]

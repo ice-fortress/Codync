@@ -20,22 +20,19 @@ onFlowComplete:
       platform: iOS
     commands:
       - runScript: icon-badge.js
-      # Started afresh: left running, the app stays on the screen the flow before left it on (a chat hides the tabs).
+      # Started afresh: left running, the app stays on the screen the flow before left it on.
       - launchApp:
           appId: com.pokai.Codync.ios.dev
           permissions:
             notifications: allow
           arguments:
             "-reviewInvitationOff": true
-      # The Bots tab, left of Threads (the bot list's title is "Bots" too).
-      - tapOn:
-          text: "Bots"
-          leftOf: "Threads.*"
-      - extendedWaitUntil:
-          visible: ${output.bots[1].name}
-          timeout: 30000
+      - runFlow:
+          file: subflows/show-bots.yaml
+          env:
+            ROW: "${output.bots[1].name}"
       # Off to start with (its default), also after an attempt that failed with it on: the icon shows no count.
-      - tapOn: "Settings"
+      - runFlow: subflows/settings.yaml
       - scrollUntilVisible:
           element: "Needs-you count on app icon"
           centerElement: true
@@ -46,15 +43,13 @@ onFlowComplete:
               checked: true
           commands:
             - tapOn: "Needs-you count on app icon"
-      - tapOn:
-          text: "Bots"
-          leftOf: "Threads.*"
+      - runFlow: subflows/settings-close.yaml
       - pressKey: Home
       - assertNotVisible: "2 new items"
       - launchApp:
           appId: com.pokai.Codync.ios.dev
           stopApp: false
-      - tapOn: "Settings"
+      - runFlow: subflows/settings.yaml
       - scrollUntilVisible:
           element: "Needs-you count on app icon"
           centerElement: true
@@ -66,9 +61,7 @@ onFlowComplete:
           commands:
             - tapOn: "Turn on"
       - tapOn: "Needs-you count on app icon"
-      - tapOn:
-          text: "Bots"
-          leftOf: "Threads.*"
+      - runFlow: subflows/settings-close.yaml
       - pressKey: Home
       # The Home Screen icon's accessibility value carries its badge.
       - extendedWaitUntil:
@@ -78,9 +71,10 @@ onFlowComplete:
       - launchApp:
           appId: com.pokai.Codync.ios.dev
           stopApp: false
-      - extendedWaitUntil:
-          visible: ${output.bots[0].name}
-          timeout: 60000
+      - runFlow:
+          file: subflows/show-bots.yaml
+          env:
+            ROW: "${output.bots[0].name}"
       - tapOn: ${output.bots[0].name}
       # Its chat is open on the card (the turn waits on it, so the composer queues).
       - extendedWaitUntil:
@@ -111,16 +105,12 @@ onFlowComplete:
       - launchApp:
           appId: com.pokai.Codync.ios.dev
           stopApp: false
-      - tapOn:
-          id: "BackButton"
-      - tapOn: "Settings"
+      - runFlow: subflows/settings.yaml
       - scrollUntilVisible:
           element: "Needs-you count on app icon"
           centerElement: true
       - tapOn: "Needs-you count on app icon"
-      - tapOn:
-          text: "Bots"
-          leftOf: "Threads.*"
+      - runFlow: subflows/settings-close.yaml
       - pressKey: Home
       - extendedWaitUntil:
           notVisible: "1 new item"

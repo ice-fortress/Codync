@@ -28,11 +28,9 @@ import androidx.compose.foundation.content.ReceiveContentListener
 import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,14 +39,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,7 +95,8 @@ import kotlinx.coroutines.launch
 @Composable internal fun MessageComposer(bot: Bot, state: AppState, store: AppStore, onCall: (() -> Unit)?,
     onInterrupt: (() -> Unit)? = null, replyTo: ReplyQuote? = null, cancelReply: () -> Unit = {}, about: ArtifactBox? = null,
     draftKey: String = bot.id, queued: List<Entry> = emptyList(), restoreReply: (ReplyQuote) -> Unit = {},
-    dictationService: (Context) -> DictationService = store::dictationService, calls: CallGuard = remember { CallGuard() }) {
+    dictationService: (Context) -> DictationService = store::dictationService, calls: CallGuard = remember { CallGuard() },
+    modifier: Modifier = Modifier) {
     val draft = state.drafts[draftKey]
     val text = rememberTextFieldState(initialText = draft?.text.orEmpty())
     // The commands a `/<name>` word in the box stands for, drawn as capsules in the text, which stays the draft as typed.
@@ -117,9 +114,10 @@ import kotlinx.coroutines.launch
         echoes.addLast(value); while (echoes.size > 32) echoes.removeFirst()
         store.editDraft(draftKey, value)
     }
-    // Choosing a message to reply to goes straight to typing.
+    // Choosing a message to reply to goes straight to typing; one chosen before the app was made anew does where its tab shows.
     val focus = remember { FocusRequester() }
-    LaunchedEffect(replyTo?.id) { if (replyTo != null && about == null) focus.requestFocus() }
+    val onScreen = LocalTabShown.current
+    LaunchedEffect(replyTo?.id) { if (replyTo != null && about == null && onScreen) focus.requestFocus() }
     LaunchedEffect(about?.opened) { if (about?.opened == ArtifactBoxToggle.Button) focus.requestFocus() }
     LaunchedEffect(draft?.text) {
         val external = draft?.text.orEmpty()
@@ -133,9 +131,9 @@ import kotlinx.coroutines.launch
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    // Dictation stops with its chat or draft (another chat, an artifact's box) and when the box goes.
+    // Dictation stops with its chat or draft (another chat, an artifact's box) and when the box goes or its tab hides.
     val dictation = remember(draftKey) { Dictation(context, scope) }
-    DisposableEffect(dictation) { onDispose { dictation.stop() } }
+    OnLeave(dictation) { it.stop() }
     val receiver = fileReceiver(store, draftKey, importing || queuing)
     val online = state.actualConnection is LinkState.Ready
     val empty = current().isBlank() && files.isEmpty()
@@ -224,7 +222,7 @@ import kotlinx.coroutines.launch
     // The camera card (+ → Camera) in the box's place; another chat's box never opens on it.
     var camera by remember(draftKey) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
-    Column(verticalArrangement = Arrangement.spacedBy(Space.s6)) {
+    BoxUnderLists(modifier) {
     QueuedMessages(queued, state, store, Modifier.padding(horizontal = Space.s16), edit = { store.recallQueued(it, draftKey) })
     CommandListSlot(commands, state, ::run)
     AnimatedVisibility(mentions.isNotEmpty(), enter = fadeIn(Motion.fade()) + expandVertically(Motion.layoutSize),
@@ -275,14 +273,30 @@ import kotlinx.coroutines.launch
  * while the thread is [working], an empty box's button is Stop ([stop]). Send waits while the box isn't [ready]; [send]
  * empties the box when it calls its second argument. [bot]: the thread's bot, whose skills and agent commands a `/` lists and
  * the box draws as capsules, as the chat's box does (not `/side`, `/new` or `/plan`, the bot's own chat's); a new thread's box has none.
+ * [typing]: the box is to take the keyboard, once; [typed] hears that it did.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun ThreadComposer(state: AppState, store: AppStore, draftKey: String, takesFiles: Boolean, queued: List<Entry> = emptyList(),
     steer: (Entry) -> Unit = {}, remove: (Entry) -> Unit = {}, edit: ((Entry) -> Unit)? = null, working: Boolean = false, stop: () -> Unit = {}, accessory: @Composable RowScope.() -> Unit,
-    placeholder: String = tr("Message this thread"), ready: Boolean = true, bot: Bot? = null, send: (String, clear: () -> Unit) -> Unit) {
+    placeholder: String = tr("Message this thread"), ready: Boolean = true, bot: Bot? = null, modifier: Modifier = Modifier, typing: Boolean = false,
+    typed: () -> Unit = {}, send: (String, clear: () -> Unit) -> Unit) {
     val text = rememberTextFieldState(initialText = state.drafts[draftKey]?.text.orEmpty())
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(typing) {
+        if (!typing) return@LaunchedEffect
+        focus.requestFocus()
+        typed()
+    }
     val capsuleCommands = bot?.let { SlashCommands.all(it, state, inThread = true) }.orEmpty()
-    CommandEdits(text, draftKey, capsuleCommands) { store.editDraft(draftKey, it) }
+    // What the box last wrote in its draft. Once that says something else, the box does too (iOS: it holds the draft itself): a new thread's
+    // words went with the thread they started, maybe from a page before this one, or they are for another computer now.
+    var written by remember(draftKey) { mutableStateOf(text.text.toString()) }
+    CommandEdits(text, draftKey, capsuleCommands) { written = it; store.editDraft(draftKey, it) }
+    LaunchedEffect(store, draftKey, state.drafts[draftKey]?.text) {
+        // As the store has it by now: what the page was drawn from may be a letter behind.
+        val draft = store.state.value.drafts[draftKey]?.text.orEmpty()
+        if (draft != written) text.setTextAndPlaceCursorAtEnd(draft)
+    }
     val slash = if (bot != null) text.slashTrigger() else null
     val commands = if (bot != null && slash != null) {
         SlashCommands.list(bot, slash.query, state.plugins?.skills.orEmpty(), place = slash.place, inThread = true)
@@ -291,7 +305,7 @@ import kotlinx.coroutines.launch
     val files = state.drafts[draftKey]?.files.orEmpty()
     val importing = "attachments" in state.busy
     val canSend = (text.text.isNotBlank() || files.isNotEmpty()) && !importing && ready && state.actualConnection is LinkState.Ready
-    Column(verticalArrangement = Arrangement.spacedBy(Space.s6)) {
+    BoxUnderLists(modifier) {
         QueuedMessages(queued, state, store, Modifier.padding(horizontal = Space.s16), steer, remove, edit)
         CommandListSlot(commands, state) { text.fillCommand(it.name) }
         val flash = recallFlash(state.lastRecall, draftKey) { text.setTextAndPlaceCursorAtEnd(state.drafts[draftKey]?.text.orEmpty()) }
@@ -303,7 +317,8 @@ import kotlinx.coroutines.launch
             DraftFiles(files, store, draftKey)
             val trailing = if (working && text.text.isEmpty() && files.isEmpty()) ComposerButton.Stop else ComposerButton.Send
             ComposerInput(text, placeholder, trailing, canSend, marks = { SlashCommands.marks(it, capsuleCommands, later = true) }, agentRegistry = { agentRegistry(state, it) },
-                field = Modifier.semantics { contentDescription = placeholder }.contentReceiver(fileReceiver(store, draftKey, importing || !takesFiles)),
+                overMessages = draftKey != NEW_THREAD_DRAFT,
+                field = Modifier.focusRequester(focus).semantics { contentDescription = placeholder }.contentReceiver(fileReceiver(store, draftKey, importing || !takesFiles)),
                 leading = { if (takesFiles) AddFilesButton(store, draftKey, enabled = true, camera = { focusManager.clearFocus(); camera = true }) },
                 accessory = accessory) {
                 if (trailing == ComposerButton.Stop) stop()
@@ -328,10 +343,11 @@ import kotlinx.coroutines.launch
 
 /**
  * The message box, or in its place the camera card ([camera], + → Camera), which grows out of the box's + and shrinks back
- * into it, also with Back; its photo goes to draft [draftKey].
+ * into it, also with Back and as its tab hides; its photo goes to draft [draftKey].
  */
 @Composable private fun BoxOrCamera(camera: Boolean, store: AppStore, draftKey: String, close: () -> Unit, box: @Composable () -> Unit) {
     BackHandler(camera, close)
+    OnLeave(Unit) { close() }
     val corner = TransformOrigin(0f, 1f)
     AnimatedContent(camera, transitionSpec = {
         if (targetState) (fadeIn(Motion.fade()) + scaleIn(Motion.layout(), 0.6f, corner)) togetherWith fadeOut(Motion.fade())
@@ -375,7 +391,7 @@ import kotlinx.coroutines.launch
 
 /** The files of draft [draftKey] above its field, each with its remove button. */
 @Composable private fun DraftFiles(files: List<OutgoingFile>, store: AppStore, draftKey: String) {
-    if (files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = Space.s10, end = Space.s10, top = Space.s8),
+    if (files.isNotEmpty()) Row(Modifier.scrollsAcross().padding(start = Space.s10, end = Space.s10, top = Space.s8),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s6)) {
         for (file in files) ComposerAttachment(file) { store.removeDraftFile(draftKey, file) }
     }
@@ -425,7 +441,7 @@ private fun TextFieldState.fillCommand(name: String) = slashTrigger()?.let { fil
 }
 
 /** A box's `/` list above it, [commands] matching what is typed; [pick] takes the one tapped. */
-@Composable private fun ColumnScope.CommandListSlot(commands: List<SlashCommand>, state: AppState, pick: (SlashCommand) -> Unit) =
+@Composable private fun CommandListSlot(commands: List<SlashCommand>, state: AppState, pick: (SlashCommand) -> Unit) =
     AnimatedVisibility(commands.isNotEmpty(), enter = fadeIn(Motion.fade()) + expandVertically(Motion.layoutSize),
         exit = fadeOut(Motion.fade()) + shrinkVertically(Motion.layoutSize)) {
         CommandList(commands, backendNamer(state), { agentRegistry(state, it) }, pick, Modifier.padding(horizontal = Space.s16))
@@ -435,17 +451,19 @@ private fun TextFieldState.fillCommand(name: String) = slashTrigger()?.let { fil
  * A composer's two layers, as on the desktop: its text on top, and under it [leading] (the +), [accessory] (what the bot
  * runs on, the microphone) and the one [trailing] button, which runs [act]. [field]: what the text takes besides typing
  * (focus, pasted files). [marks]: the command words of a text to draw as capsules ([CommandCapsules]), their logos by [agentRegistry].
- * [fold]: over an artifact's page, folds the box away, by a button beside the text. [calls]: a chat's box, whose button is
- * the call button at times, behind this guard.
+ * [fold]: over an artifact's page, folds the box away, by a button beside the text. [overMessages]: they are read and dragged
+ * while one is typed, so the keyboard stays up for that. [calls]: a chat's box, whose button is the call button at times,
+ * behind this guard.
  */
 @Composable private fun ComposerInput(text: TextFieldState, placeholder: String, trailing: ComposerButton, canSend: Boolean, enabled: Boolean = true, calls: CallGuard? = null,
     marks: (String) -> List<CommandMark> = { emptyList() }, agentRegistry: (String) -> String = { it }, field: Modifier = Modifier, fold: (() -> Unit)? = null,
-    dictating: Boolean = false, bar: @Composable () -> Unit = {},
+    overMessages: Boolean = fold == null, dictating: Boolean = false, bar: @Composable () -> Unit = {},
     leading: @Composable () -> Unit = {}, accessory: @Composable RowScope.() -> Unit = {}, act: () -> Unit) {
     // Only the dictation bar until there are words to show above it. The field stays, unseen: what a keyboard types goes in,
     // and it keeps the focus.
     val barAlone = dictating && text.text.isEmpty()
-    Column(Modifier.padding(Space.s8), verticalArrangement = Arrangement.spacedBy(if (barAlone) 0.dp else Space.s4)) {
+    Column(Modifier.tellsWhenCut { Analytics.capture(AnalyticsEvent.MessageBoxCut) }.padding(Space.s8),
+        verticalArrangement = Arrangement.spacedBy(if (barAlone) 0.dp else Space.s4)) {
         // A hardware keyboard's Enter is a new line; Ctrl/Meta+Enter (⌘↩ on iOS) sends, and never stops or calls.
         val sendKey = Modifier.onPreviewKeyEvent { e ->
             val ctrlEnter = e.type == KeyEventType.KeyDown && e.key == Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
@@ -453,8 +471,11 @@ private fun TextFieldState.fillCommand(name: String) = slashTrigger()?.let { fil
             ctrlEnter
         }
         val capsuleLayer = remember(text) { CommandCapsules(text) }
-        Row(if (barAlone) Modifier.height(0.dp).alpha(0f).clearAndSetSemantics { } else Modifier) {
-            BasicTextField(state = text, enabled = enabled, modifier = Modifier.weight(1f).padding(start = Space.s10, end = Space.s10, top = Space.s8).then(field).then(sendKey),
+        // The row under the words first: where there is no room for all of them, they scroll.
+        Row(if (barAlone) Modifier.height(0.dp).alpha(0f).clearAndSetSemantics { } else Modifier.weight(1f, fill = false)) {
+            BasicTextField(state = text, enabled = enabled, modifier = Modifier.weight(1f).padding(start = Space.s10, end = Space.s10, top = Space.s8)
+                .canDoWith(Type.body.line()).then(field).then(sendKey).keepsSwipesWhileTyping()
+                .then(if (overMessages) Modifier.keepsKeyboard() else Modifier.keepsKeyboardWhileScrolled { capsuleLayer.scroll.maxValue > 0 }),
                 textStyle = Type.body.copy(color = Palette.text).readsItsOwnWay, cursorBrush = SolidColor(Palette.accent),
                 lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 8), onTextLayout = { capsuleLayer.layout = it }, scrollState = capsuleLayer.scroll,
                 outputTransformation = capsuleLayer.look(marks),
