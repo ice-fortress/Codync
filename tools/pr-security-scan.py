@@ -60,7 +60,7 @@ def scan(text, is_diff):
 
 
 def run(*args):
-    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(args, check=True, capture_output=True, encoding="utf-8", errors="replace").stdout
 
 
 def pull_request(number):
