@@ -124,6 +124,34 @@ private struct TwoPages: View {
         #expect(await until { await phone.remote.calls.contains("endCall") }, "its computer files the first one")
     }
 
+    /// Words dictated to one bot went to the bot in the call too, before they were sent.
+    @Test func aCallDoesNotHearWhatIsDictated() async throws {
+        let phone = await CallingPhone()
+        defer {
+            CallAudioSession.dictating = false
+            phone.close()
+        }
+        phone.call("b1")
+        let call = try #require(phone.accounts.call), engine = try #require(phone.engines.first)
+        #expect(!engine.muted)
+        CallAudioSession.dictating = true
+        #expect(engine.muted)
+        CallAudioSession.dictating = false
+        #expect(!engine.muted, "it hears again by itself")
+
+        call.toggleMute()
+        CallAudioSession.dictating = true
+        CallAudioSession.dictating = false
+        #expect(engine.muted, "the user muted it")
+
+        CallAudioSession.dictating = true
+        call.toggleMute()
+        #expect(!engine.muted)
+        call.toggleMute()
+        CallAudioSession.dictating = false
+        #expect(engine.muted, "the user's last tap stays")
+    }
+
     @Test func aCallEndsWithItsBotOnly() async throws {
         let phone = await CallingPhone()
         defer { phone.close() }

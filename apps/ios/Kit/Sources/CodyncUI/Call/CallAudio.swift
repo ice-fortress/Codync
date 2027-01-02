@@ -43,7 +43,11 @@ enum CallAudioSession {
     /// for nothing (in tests that start CoreAudio, which can deadlock on a simulator).
     private static var active = false
     /// Dictation is listening.
-    static var dictating = false
+    static var dictating = false {
+        didSet { if dictating != oldValue { onDictating?(dictating) } }
+    }
+    /// The call under way, which doesn't hear what is dictated.
+    static var onDictating: (@MainActor (Bool) -> Void)?
     /// A call records on the session: its engine, or OpenAI's WebRTC.
     private static var inCall: Bool { active || RTCAudioSession.sharedInstance().isActive }
     /// Something records on the session (a call, dictation): a voice note neither takes it nor releases it then.

@@ -3,12 +3,16 @@ package com.codync.android
 import android.content.ContextWrapper
 import com.codync.android.core.DictationText
 import com.codync.android.core.MicSource
+import com.codync.android.core.VoiceEngine
 import com.codync.android.core.VoiceProvider
+import com.codync.android.core.VoiceSettings
+import com.codync.android.core.VoiceState
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
@@ -52,6 +56,46 @@ class DictationTest {
         mic.heard?.invoke(ByteArray(bytes), 0.5f)
         assertTrue(until { level > 0 })
         finish()
+    }
+
+    /** A call's audio, which only says whether it hears. */
+    private class CallAudio : VoiceEngine {
+        override val state = MutableStateFlow(VoiceState())
+        val muted get() = state.value.muted
+        override fun mute(value: Boolean) { state.value = state.value.copy(muted = value) }
+        override fun speak(markdown: String) = true
+        override fun announce(notice: String) {}
+        override fun settings(value: VoiceSettings) {}
+        override fun focus(active: Boolean) {}
+        override fun interrupt() {}
+        override fun end() {}
+        override suspend fun awaitEnd() {}
+    }
+
+    /** Words dictated to one bot went to the bot in the call too, before they were sent. */
+    @Test fun `a call does not hear what is dictated`() {
+        val audio = CallAudio()
+        val call = VoiceBinding("call-1", "ada", 1, 0L).apply { engine = audio }
+        DictationEar.call = call
+        try {
+            dictating { dictation, service, _ ->
+                suspend fun dictate(during: () -> Unit = {}) {
+                    dictation.start("", service) { }
+                    assertTrue(until { dictation.listening })
+                    assertTrue(audio.muted)
+                    during()
+                    dictation.stop()
+                }
+                dictate()
+                assertFalse("it hears again by itself", audio.muted)
+                call.toggleMute()
+                dictate()
+                assertTrue("the user muted it", audio.muted)
+                call.toggleMute()
+                dictate { call.toggleMute(); assertFalse(audio.muted); call.toggleMute() }
+                assertTrue("the user's last tap stays", audio.muted)
+            }
+        } finally { DictationEar.call = null }
     }
 
     @Test fun `a first sound that comes late is reported once`() {

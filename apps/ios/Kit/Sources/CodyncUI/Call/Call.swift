@@ -31,6 +31,8 @@ final class Call: Identifiable {
     @ObservationIgnored private let quality = CallQuality()
     /// The bot's Live Activity showing the call.
     @ObservationIgnored private var activity: CallActivity?
+    /// Muted only while a dictation listens, by the call itself.
+    @ObservationIgnored private var mutedToDictate = false
     /// Hears how the engine is doing.
     @ObservationIgnored private var following: Task<Void, Never>?
 
@@ -46,12 +48,29 @@ final class Call: Identifiable {
         }
         begin(cloud: VoiceSettings.provider)
         follow()
+        CallAudioSession.onDictating = { [weak self] in self?.dictating($0) }
+        if CallAudioSession.dictating { dictating(true) }
     }
 
     var isSpeaking: Bool { session?.phase == .speaking }
     var isMuted: Bool { session?.muted == true }
 
-    func toggleMute() { session?.muted.toggle() }
+    func toggleMute() {
+        mutedToDictate = false
+        session?.muted.toggle()
+    }
+
+    /// What is dictated is for a message box, maybe another bot's: the call's bot would hear it, and take it as said to it.
+    private func dictating(_ listens: Bool) {
+        if listens {
+            guard !isMuted else { return }
+            mutedToDictate = true
+            session?.muted = true
+        } else if mutedToDictate {
+            mutedToDictate = false
+            session?.muted = false
+        }
+    }
 
     /// Cuts what is being said short.
     func interrupt() { session?.interrupt() }
@@ -65,6 +84,7 @@ final class Call: Identifiable {
 
     /// Hangs up; the account lets go of it (`AccountStore.endCall`).
     func end() {
+        CallAudioSession.onDictating = nil
         following?.cancel()
         // First, so the connection outlives the engine: the end is sent after the engine's last lines.
         link.end(seconds: Int(Date.now.timeIntervalSince(startedAt)))

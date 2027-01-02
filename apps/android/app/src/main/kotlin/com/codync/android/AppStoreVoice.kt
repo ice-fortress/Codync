@@ -37,6 +37,26 @@ internal class VoiceBinding(val id: String, val botId: String, val generation: I
     var link: HostCallLink? = null
     /** Each engine's `voice_call_quality`. */
     val quality = CallQuality<VoiceEngineKind> { kind, report -> Analytics.capture(AnalyticsEvent.VoiceCallQuality(kind, report)) }
+    /** Muted only while a dictation listens, by the call itself. */
+    private var mutedToDictate = false
+
+    fun toggleMute() {
+        mutedToDictate = false
+        engine?.let { it.mute(!it.state.value.muted) }
+    }
+
+    /** What is dictated is for a message box, maybe another bot's: the call's bot would hear it, and take it as said to it. */
+    fun dictating(listens: Boolean) {
+        val engine = engine ?: return
+        if (listens) {
+            if (engine.state.value.muted) return
+            mutedToDictate = true
+            engine.mute(true)
+        } else if (mutedToDictate) {
+            mutedToDictate = false
+            engine.mute(false)
+        }
+    }
 }
 
 private val voiceHttp by lazy { OkHttpClient() }
@@ -73,6 +93,7 @@ internal fun AppStore.attachVoice(id: String, botId: String): VoiceBinding? {
     val binding = VoiceBinding(id, botId, state.value.generation, SystemClock.elapsedRealtime())
     voiceBinding = binding
     begin(binding, voiceChoices().provider)
+    DictationEar.call = binding
     connect()
     return binding
 }
@@ -229,6 +250,7 @@ internal fun AppStore.finishVoice(id: String, error: String? = null) {
     if (state.value.voice?.id != id) return
     val call = voiceBinding?.takeIf { it.id == id }; voiceBinding = null; voiceGeneration = null
     val engine = call?.engine
+    if (call != null && DictationEar.call === call) DictationEar.call = null
     engine?.end()
     call?.quality?.report()
     if (call != null) countCloudMinutes(call)
@@ -249,6 +271,7 @@ internal fun AppStore.finishVoice(id: String, error: String? = null) {
 /** Ends the engine of a retiring account and waits for its audio to close. */
 internal suspend fun AppStore.retireVoice() {
     val call = voiceBinding; voiceBinding = null; voiceGeneration = null
+    if (call != null && DictationEar.call === call) DictationEar.call = null
     val callId = state.value.voice?.id
     mutableState.update { it.copy(voice = null) }
     if (callId != null) VoiceService.stop(application, callId)
@@ -256,7 +279,7 @@ internal suspend fun AppStore.retireVoice() {
     call?.engine?.end(); call?.engine?.awaitEnd()
 }
 
-fun AppStore.muteVoice() { voiceBinding?.engine?.let { it.mute(!it.state.value.muted) } }
+fun AppStore.muteVoice() { voiceBinding?.toggleMute() }
 fun AppStore.interruptVoice() { voiceBinding?.engine?.interrupt() }
 fun AppStore.resumeVoice() { voiceBinding?.engine?.focus(true) }
 internal fun AppStore.focusVoice(active: Boolean) { voiceBinding?.engine?.focus(active) }
